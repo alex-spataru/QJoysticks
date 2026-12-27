@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: 6.8.3
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (shared, SDL3 embedded)
+            runner: ubuntu-24.04
+            flags: -DQJOYSTICKS_BUILD_SHARED=ON
+          - name: Linux (static, as a host project builds it)
+            runner: ubuntu-24.04
+            flags: -DQJOYSTICKS_BUILD_SHARED=OFF -DQJOYSTICKS_VIRTUAL_JOYSTICK=OFF
+          - name: Linux (no SDL, scripted backend only)
+            runner: ubuntu-24.04
+            flags: -DQJOYSTICKS_SDL=OFF -DQJOYSTICKS_VIRTUAL_JOYSTICK=OFF
+          - name: macOS
+            runner: macos-latest
+            flags: -DQJOYSTICKS_BUILD_SHARED=OFF
+          - name: Windows
+            runner: windows-latest
+            flags: -DQJOYSTICKS_BUILD_SHARED=ON
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libdbus-1-dev libudev-dev libgl1-mesa-dev
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          cache: true
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DQJOYSTICKS_BUILD_TESTS=ON
+          -DQJOYSTICKS_BUILD_EXAMPLES=OFF
+          ${{ matrix.flags }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: |
+          pipx install clang-format==23.1.0
+          clang-format --dry-run --Werror \
+            src/QJoysticks.h src/QJoysticks.cpp \
+            src/QJoysticks/JoysticksCommon.h \
+            src/QJoysticks/JoystickBackend.h src/QJoysticks/JoystickBackend.cpp \
+            src/QJoysticks/SDL_Joysticks.h src/QJoysticks/SDL_Joysticks.cpp \
+            src/QJoysticks/ScriptedJoysticks.h src/QJoysticks/ScriptedJoysticks.cpp \
+            tests/tst_qjoysticks.cpp

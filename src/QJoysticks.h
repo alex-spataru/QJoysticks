@@ -1,136 +1,138 @@
 /*
- * Copyright (c) 2015-2017 Alex Spataru <alex_spataru@outlook.com>
+ * Copyright (c) 2015-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef _QJOYSTICKS_MAIN_H
 #define _QJOYSTICKS_MAIN_H
 
+#include <QHash>
+#include <QJoysticks/JoysticksCommon.h>
 #include <QObject>
 #include <QStringList>
-#include <QJoysticks/JoysticksCommon.h>
-
-/* QJOYSTICKS_LIBRARY is defined while building the QJoysticks DLL (CMake).
- * QJOYSTICKS_STATIC is defined when the sources are compiled directly into
- * an app (QJoysticks.pri) or built as a static lib.
- * Apps linking against the prebuilt DLL need no defines (-> dllimport). */
-#if defined(_WIN32) && !defined(QJOYSTICKS_STATIC)
-#  if defined(QJOYSTICKS_LIBRARY)
-#    define QJOYSTICKS_EXPORT __declspec(dllexport)
-#  else
-#    define QJOYSTICKS_EXPORT __declspec(dllimport)
-#  endif
-#else
-#  define QJOYSTICKS_EXPORT
-#endif
 
 class QSettings;
 class SDL_Joysticks;
 class VirtualJoystick;
+class QJoystickBackend;
 
 /**
- * \brief Manages the input systems and communicates them with the application
+ * @brief Reads joysticks and gamepads and reports them to the application.
  *
- * The \c QJoysticks class is the "god-object" of this system. It manages every
- * input system used by the application (e.g. SDL for real joysticks and
- * keyboard for virtual joystick) and communicates every module/input system
- * with the rest of the application through standarized types.
+ * Construct one and connect to its signals, or register it with a QML engine. Real devices
+ * come from a backend: SDL3 by default, or any QJoystickBackend handed to the constructor
+ * (ScriptedJoysticks, for tests). When the library is built with the virtual joystick, the
+ * keyboard can stand in for a device.
  *
- * The joysticks are assigned a numerical ID, which the \c QJoysticks can use to
- * identify them. The ID's start with \c 0 (as with a QList). The ID's are
- * refreshed when a joystick is attached or removed. The first joystick that
- * has been connected to the computer will have \c 0 as an ID, the second
- * joystick will have \c 1 as an ID, and so on...
+ * Each joystick has a numerical ID, its position in the device list, starting at 0. IDs are
+ * reassigned when a joystick is attached or removed; use the instance ID or the GUID to follow
+ * one device across those changes. The virtual joystick is always registered last.
  *
- * \note the virtual joystick will ALWAYS be the last joystick to be registered,
- *       even if it has been enabled before any SDL joystick has been attached.
+ * getInstance() keeps the 1.x behaviour: one shared object that remembers the blacklist in
+ * QSettings. An object you construct yourself keeps the blacklist in memory unless
+ * setBlacklistPersistent(true) is called.
  */
-class QJOYSTICKS_EXPORT QJoysticks : public QObject
-{
-   Q_OBJECT
-   Q_PROPERTY(int count READ count NOTIFY countChanged)
-   Q_PROPERTY(int nonBlacklistedCount READ nonBlacklistedCount NOTIFY countChanged)
-   Q_PROPERTY(QStringList deviceNames READ deviceNames NOTIFY countChanged)
-
-   friend class Test_QJoysticks;
+class QJOYSTICKS_EXPORT QJoysticks : public QObject {
+  // clang-format off
+  Q_OBJECT
+  Q_PROPERTY(int count
+             READ count
+             NOTIFY countChanged)
+  Q_PROPERTY(int nonBlacklistedCount
+             READ nonBlacklistedCount
+             NOTIFY countChanged)
+  Q_PROPERTY(QStringList deviceNames
+             READ deviceNames
+             NOTIFY countChanged)
+  Q_PROPERTY(bool available
+             READ available
+             CONSTANT)
+  // clang-format on
 
 signals:
-   void countChanged();
-   void enabledChanged(const bool enabled);
-   void POVEvent(const QJoystickPOVEvent &event);
-   void axisEvent(const QJoystickAxisEvent &event);
-   void buttonEvent(const QJoystickButtonEvent &event);
-   void povChanged(const int js, const int pov, const int angle);
-   void axisChanged(const int js, const int axis, const qreal value);
-   void buttonChanged(const int js, const int button, const bool pressed);
+  void countChanged();
+  void enabledChanged(const bool enabled);
+  void POVEvent(const QJoystickPOVEvent& event);
+  void axisEvent(const QJoystickAxisEvent& event);
+  void buttonEvent(const QJoystickButtonEvent& event);
+  void povChanged(const int js, const int pov, const int angle);
+  void axisChanged(const int js, const int axis, const qreal value);
+  void buttonChanged(const int js, const int button, const bool pressed);
+  void joystickAdded(const QString& guid, const QString& name, const int instanceID);
+  void joystickRemoved(const QString& guid, const QString& name, const int instanceID);
 
 public:
-   static QJoysticks *getInstance();
+  explicit QJoysticks(QObject* parent = nullptr);
+  explicit QJoysticks(QJoystickBackend* backend, QObject* parent = nullptr);
+  ~QJoysticks() override;
 
-   int count() const;
-   int nonBlacklistedCount();
-   QStringList deviceNames() const;
+  QJoysticks(QJoysticks&&)                 = delete;
+  QJoysticks(const QJoysticks&)            = delete;
+  QJoysticks& operator=(QJoysticks&&)      = delete;
+  QJoysticks& operator=(const QJoysticks&) = delete;
 
-   Q_INVOKABLE int getPOV(const int index, const int pov);
-   Q_INVOKABLE double getAxis(const int index, const int axis);
-   Q_INVOKABLE bool getButton(const int index, const int button);
+  [[nodiscard]] static QJoysticks* getInstance();
 
-   Q_INVOKABLE int getNumAxes(const int index);
-   Q_INVOKABLE int getNumPOVs(const int index);
-   Q_INVOKABLE int getNumButtons(const int index);
-   Q_INVOKABLE bool isBlacklisted(const int index);
-   Q_INVOKABLE bool joystickExists(const int index);
-   Q_INVOKABLE QString getName(const int index);
+  [[nodiscard]] int count() const;
+  [[nodiscard]] bool available() const;
+  [[nodiscard]] int pollInterval() const;
+  [[nodiscard]] int nonBlacklistedCount() const;
+  [[nodiscard]] bool blacklistPersistent() const;
+  [[nodiscard]] QStringList deviceNames() const;
 
-   SDL_Joysticks *sdlJoysticks() const;
-   VirtualJoystick *virtualJoystick() const;
-   QJoystickDevice *getInputDevice(const int index);
-   QList<QJoystickDevice *> inputDevices() const;
+  [[nodiscard]] Q_INVOKABLE int getPOV(const int index, const int pov) const;
+  [[nodiscard]] Q_INVOKABLE double getAxis(const int index, const int axis) const;
+  [[nodiscard]] Q_INVOKABLE bool getButton(const int index, const int button) const;
+
+  [[nodiscard]] Q_INVOKABLE int getNumAxes(const int index) const;
+  [[nodiscard]] Q_INVOKABLE int getNumPOVs(const int index) const;
+  [[nodiscard]] Q_INVOKABLE int getNumButtons(const int index) const;
+  [[nodiscard]] Q_INVOKABLE bool isBlacklisted(const int index) const;
+  [[nodiscard]] Q_INVOKABLE bool joystickExists(const int index) const;
+  [[nodiscard]] Q_INVOKABLE QString getName(const int index) const;
+  [[nodiscard]] Q_INVOKABLE QString getGuid(const int index) const;
+  [[nodiscard]] Q_INVOKABLE int getInstanceId(const int index) const;
+  [[nodiscard]] Q_INVOKABLE int indexOfInstance(const int instanceID) const;
+  [[nodiscard]] Q_INVOKABLE int indexOfGuid(const QString& guid) const;
+
+  [[nodiscard]] QJoystickBackend* backend() const;
+  [[nodiscard]] SDL_Joysticks* sdlJoysticks() const;
+  [[nodiscard]] VirtualJoystick* virtualJoystick() const;
+  [[nodiscard]] QJoystickDevice* getInputDevice(const int index) const;
+  [[nodiscard]] QList<QJoystickDevice*> inputDevices() const;
 
 public slots:
-   void updateInterfaces();
-   void setVirtualJoystickRange(qreal range);
-   void setVirtualJoystickEnabled(bool enabled);
-   void setVirtualJoystickAxisSensibility(qreal sensibility);
-   void setSortJoysticksByBlacklistState(bool sort);
-   void setBlacklisted(int index, bool blacklisted);
-
-protected:
-   explicit QJoysticks();
-   ~QJoysticks();
+  void updateInterfaces();
+  void setPollInterval(const int milliseconds);
+  void setBlacklistPersistent(const bool persistent);
+  void setVirtualJoystickRange(const qreal range);
+  void setVirtualJoystickEnabled(const bool enabled);
+  void setVirtualJoystickAxisSensibility(const qreal sensibility);
+  void setSortJoysticksByBlacklistState(const bool sort);
+  void setBlacklisted(const int index, const bool blacklisted);
+  void rumble(const int index, const qreal strength, const int milliseconds);
 
 private slots:
-   void resetJoysticks();
-   void addInputDevice(QJoystickDevice *device);
-   void onPOVEvent(const QJoystickPOVEvent &e);
-   void onAxisEvent(const QJoystickAxisEvent &e);
-   void onButtonEvent(const QJoystickButtonEvent &e);
+  void onPOVEvent(const QJoystickPOVEvent& e);
+  void onAxisEvent(const QJoystickAxisEvent& e);
+  void onButtonEvent(const QJoystickButtonEvent& e);
 
 private:
-   bool m_sortJoyticks;
+  void wireBackend();
+  [[nodiscard]] bool storedBlacklist(const QString& name) const;
+  [[nodiscard]] QJoystickDevice* registered(const QJoystickDevice* device) const;
 
-   QSettings *m_settings;
-   SDL_Joysticks *m_sdlJoysticks;
-   VirtualJoystick *m_virtualJoystick;
+private:
+  bool m_sortJoysticks;
 
-   QList<QJoystickDevice *> m_devices;
+  QSettings* m_settings;
+  QJoystickBackend* m_backend;
+  SDL_Joysticks* m_sdlJoysticks;
+  VirtualJoystick* m_virtualJoystick;
+
+  QHash<QString, bool> m_blacklist;
+  QList<QJoystickDevice*> m_devices;
 };
 
 #endif

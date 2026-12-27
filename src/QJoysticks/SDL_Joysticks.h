@@ -1,75 +1,64 @@
 /*
- * Copyright (c) 2015-2017 Alex Spataru <alex_spataru@outlook.com>
+ * Copyright (c) 2015-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef _QJOYSTICKS_SDL_JOYSTICK_H
 #define _QJOYSTICKS_SDL_JOYSTICK_H
 
-#include <SDL.h>
-#include <QObject>
-#include <QMap>
-#include <QJoysticks/JoysticksCommon.h>
+#include <QJoysticks/JoystickBackend.h>
+#include <QTimer>
+
+union SDL_Event;
 
 /**
- * \brief Translates SDL events into \c QJoysticks events
+ * @brief Reads real joysticks and gamepads through SDL3.
  *
- * This class is in charge of managing and operating real joysticks through the
- * SDL API. The implementation procedure is the same for every operating system.
+ * Only SDL's gamepad and joystick subsystems are started, so the class works against an SDL
+ * built without video or audio. Events are polled from a timer on the thread that owns this
+ * object, every 10 milliseconds unless setPollInterval() says otherwise. The poll drains the
+ * whole SDL event queue: an application that reads SDL events itself must not also use this
+ * class.
  *
- * The only thing that differs from each operating system is the backup mapping
- * applied in the case that we do not know what mapping to apply to a joystick.
- *
- * \note The joystick values are refreshed every 20 milliseconds through a
- *       simple event loop.
+ * A device SDL knows as a gamepad reports its axes in the standard gamepad order (left X,
+ * left Y, right X, right Y, left trigger, right trigger). Any other joystick is given a
+ * generic gamepad mapping so that it reports the same way. Buttons and hats are always the
+ * raw ones of the device.
  */
-class SDL_Joysticks : public QObject
-{
-   Q_OBJECT
-
-signals:
-   void countChanged();
-   void POVEvent(const QJoystickPOVEvent &event);
-   void axisEvent(const QJoystickAxisEvent &event);
-   void buttonEvent(const QJoystickButtonEvent &event);
+class SDL_Joysticks : public QJoystickBackend {
+  Q_OBJECT
 
 public:
-   SDL_Joysticks(QObject *parent = Q_NULLPTR);
-   ~SDL_Joysticks();
+  explicit SDL_Joysticks(QObject* parent = nullptr);
+  ~SDL_Joysticks() override;
 
-   QMap<int, QJoystickDevice *> joysticks();
+  [[nodiscard]] bool available() const override;
+  [[nodiscard]] int pollInterval() const override;
+  [[nodiscard]] QMap<int, QJoystickDevice*> joysticks() override;
 
 public slots:
-   void rumble(const QJoystickRumble &request);
+  void setPollInterval(const int milliseconds) override;
+  void rumble(const QJoystickRumble& request) override;
 
 private slots:
-   void update();
-   void configureJoystick(const SDL_Event *event);
+  void update();
 
 private:
-   QJoystickDevice *getJoystick(int id);
-   QJoystickPOVEvent getPOVEvent(const SDL_Event *sdl_event);
-   QJoystickAxisEvent getAxisEvent(const SDL_Event *sdl_event);
-   QJoystickButtonEvent getButtonEvent(const SDL_Event *sdl_event);
+  void addJoystick(const int instanceID);
+  void removeJoystick(const int instanceID);
+  void handleEvent(const SDL_Event& event);
+  void closeDevice(const int instanceID);
+  [[nodiscard]] QJoystickDevice* device(const int instanceID) const;
+  [[nodiscard]] QJoystickPOVEvent getPOVEvent(const SDL_Event& event) const;
+  [[nodiscard]] QJoystickAxisEvent getAxisEvent(const SDL_Event& event, const bool gamepad) const;
+  [[nodiscard]] QJoystickButtonEvent getButtonEvent(const SDL_Event& event) const;
 
-   QMap<int, QJoystickDevice *> m_joysticks;
+private:
+  bool m_available;
+  QTimer m_timer;
+  QString m_genericMapping;
+  QMap<int, QJoystickDevice*> m_joysticks;
 };
 
 #endif

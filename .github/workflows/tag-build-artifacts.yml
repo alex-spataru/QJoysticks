@@ -10,11 +10,11 @@ permissions:
 
 env:
   QT_VERSION: 6.8.3
-  SDL2_VERSION: 2.32.10
+  SDL3_TAG: release-3.4.22
 
 jobs:
   build-linux:
-    name: Linux ${{ matrix.arch }} (SDL2 embedded .so)
+    name: Linux ${{ matrix.arch }} (SDL3 embedded .so)
     strategy:
       fail-fast: false
       matrix:
@@ -28,8 +28,6 @@ jobs:
             artifact_name: qjoysticks-linux-aarch64.tar.gz
             expected_file_arch: aarch64
     runs-on: ${{ matrix.runner }}
-    env:
-      DEPS_PREFIX: ${{ github.workspace }}/.static-deps
 
     steps:
       - name: Checkout
@@ -44,35 +42,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build pkg-config \
+            build-essential cmake ninja-build pkg-config git \
             qt6-base-dev \
-            libasound2-dev libpulse-dev libdbus-1-dev libudev-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
-            libxfixes-dev libxss-dev libxkbcommon-dev \
-            libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev
-
-      - name: Cache static SDL2
-        id: cache-deps
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.DEPS_PREFIX }}
-          key: qjoysticks-static-sdl2-v1-${{ matrix.arch }}-${{ env.SDL2_VERSION }}
-
-      - name: Build static SDL2
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -fsSLO "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-${SDL2_VERSION}.tar.gz"
-          tar xf "SDL2-${SDL2_VERSION}.tar.gz"
-          cmake -S "SDL2-${SDL2_VERSION}" -B sdl2-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="${DEPS_PREFIX}" \
-            -DSDL_SHARED=OFF \
-            -DSDL_STATIC=ON \
-            -DSDL_STATIC_PIC=ON \
-            -DSDL_TEST=OFF
-          cmake --build sdl2-build --parallel
-          cmake --install sdl2-build
+            libdbus-1-dev libudev-dev
 
       - name: Configure
         run: >-
@@ -80,11 +52,17 @@ jobs:
           -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-          -DCMAKE_PREFIX_PATH="${DEPS_PREFIX}"
           -DQJOYSTICKS_BUILD_SHARED=ON
+          -DQJOYSTICKS_FETCH_SDL=ON
+          -DQJOYSTICKS_SDL_TAG="${SDL3_TAG}"
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
 
       - name: Validate self-contained .so
         shell: bash
@@ -101,6 +79,8 @@ jobs:
           cp "${LIB_PATH}" dist/libQJoysticks.so
           cp src/QJoysticks.h dist/include/
           cp src/QJoysticks/JoysticksCommon.h dist/include/QJoysticks/
+          cp src/QJoysticks/JoystickBackend.h dist/include/QJoysticks/
+          cp src/QJoysticks/ScriptedJoysticks.h dist/include/QJoysticks/
 
           # 1) Architecture verification.
           file dist/libQJoysticks.so | tee diagnostics/file.txt
@@ -110,7 +90,7 @@ jobs:
           fi
 
           # 2) NEEDED entries: Qt + baseline system libraries only.
-          #    SDL2 must be embedded, never a runtime dependency.
+          #    SDL3 must be embedded, never a runtime dependency.
           readelf -d dist/libQJoysticks.so | tee diagnostics/readelf_dynamic.txt
           awk '/NEEDED/ {gsub(/[\[\]]/, "", $NF); print $NF}' diagnostics/readelf_dynamic.txt \
             | sort -u > diagnostics/needed.txt
@@ -128,14 +108,14 @@ jobs:
             esac
           done < diagnostics/needed.txt
 
-          # 3) Symbols: public C++ API exported, SDL2 internals hidden.
+          # 3) Symbols: public C++ API exported, SDL3 internals hidden.
           nm -CD --defined-only dist/libQJoysticks.so > diagnostics/nm_exports.txt
           if ! grep -q 'QJoysticks::getInstance' diagnostics/nm_exports.txt; then
             echo "QJoysticks C++ API not exported"
             exit 1
           fi
           if nm -D --defined-only dist/libQJoysticks.so | awk '{print $3}' | grep -qE '^SDL_'; then
-            echo "SDL2 symbols leaked out of the library"
+            echo "SDL3 symbols leaked out of the library"
             exit 1
           fi
 
@@ -158,7 +138,7 @@ jobs:
           min_distro=ubuntu-22.04 (glibc >= 2.35)
           build_glibc_version=${glibc_version}
           qt_version=${qt_version} (dynamic - consumer app provides Qt >= this version)
-          sdl2_version=${SDL2_VERSION} (statically embedded)
+          sdl3_tag=${SDL3_TAG} (statically embedded)
           git_commit=${GITHUB_SHA}
           build_timestamp=${build_timestamp}
           EOF
@@ -182,7 +162,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Windows x64 (SDL2 embedded .dll)
+    name: Windows x64 (SDL3 embedded .dll)
     runs-on: windows-latest
 
     steps:
@@ -198,22 +178,21 @@ jobs:
           arch: win64_msvc2022_64
           cache: true
 
-      - name: Install static SDL2 (vcpkg)
-        shell: pwsh
-        run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install sdl2:x64-windows-static-md --clean-after-build'
-
       - name: Configure
         shell: pwsh
         run: |
-          $toolchain = Join-Path $env:VCPKG_INSTALLATION_ROOT 'scripts/buildsystems/vcpkg.cmake'
           cmake -S . -B build -A x64 `
             -DQJOYSTICKS_BUILD_SHARED=ON `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            "-DCMAKE_TOOLCHAIN_FILE=$toolchain"
+            -DQJOYSTICKS_FETCH_SDL=ON `
+            "-DQJOYSTICKS_SDL_TAG=$env:SDL3_TAG"
 
       - name: Build
         shell: pwsh
         run: cmake --build build --config Release --parallel
+
+      - name: Test
+        shell: pwsh
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Validate self-contained .dll
         shell: pwsh
@@ -229,13 +208,13 @@ jobs:
             Where-Object { $_.FullName -match 'Hostx64\\x64' } |
             Select-Object -First 1 -ExpandProperty FullName
 
-          # 1) Imports: SDL2 must be embedded. Qt and the CRT stay dynamic by
+          # 1) Imports: SDL3 must be embedded. Qt and the CRT stay dynamic by
           #    design - the consumer is a Qt/MSVC app and already ships those.
           $deps = & $dumpbin /DEPENDENTS $dll
           $deps | Out-File diagnostics\dependents.txt
           Write-Host ($deps -join "`n")
-          if ($deps | Select-String -Pattern '(?i)sdl2') {
-            Write-Host 'SDL2.dll import found - SDL2 was not statically embedded'
+          if ($deps | Select-String -Pattern '(?i)sdl[23]') {
+            Write-Host 'SDL DLL import found - SDL3 was not statically embedded'
             exit 1
           }
           if (-not ($deps | Select-String -Pattern 'Qt6Core\.dll')) {
@@ -243,7 +222,7 @@ jobs:
             exit 1
           }
 
-          # 2) Exports: C++ API present, SDL2 internals hidden.
+          # 2) Exports: C++ API present, SDL3 internals hidden.
           $exports = & $dumpbin /EXPORTS $dll
           $exports | Out-File diagnostics\exports.txt
           if (-not ($exports | Select-String -Pattern 'QJoysticks')) {
@@ -251,7 +230,7 @@ jobs:
             exit 1
           }
           if ($exports | Select-String -Pattern '\bSDL_[A-Za-z]') {
-            Write-Host 'SDL2 symbols leaked out of the library'
+            Write-Host 'SDL3 symbols leaked out of the library'
             exit 1
           }
 
@@ -261,11 +240,13 @@ jobs:
           Copy-Item build/Release/QJoysticks.lib dist\
           Copy-Item src\QJoysticks.h dist\include\
           Copy-Item src\QJoysticks\JoysticksCommon.h dist\include\QJoysticks\
+          Copy-Item src\QJoysticks\JoystickBackend.h dist\include\QJoysticks\
+          Copy-Item src\QJoysticks\ScriptedJoysticks.h dist\include\QJoysticks\
           @(
             'target_os=windows'
             'target_arch=x64'
             "qt_version=$env:QT_VERSION (dynamic - consumer app provides Qt >= this version, MSVC build)"
-            "sdl2_version=$env:SDL2_VERSION (statically embedded)"
+            "sdl3_tag=$env:SDL3_TAG (statically embedded)"
             'crt=dynamic (/MD, matches Qt)'
             "git_commit=$env:GITHUB_SHA"
             "build_timestamp=$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
@@ -312,7 +293,7 @@ jobs:
 
           # Final layout:
           #   lib/include/QJoysticks.h
-          #   lib/include/QJoysticks/JoysticksCommon.h
+          #   lib/include/QJoysticks/{JoysticksCommon,JoystickBackend,ScriptedJoysticks}.h
           #   lib/linux_x86/libQJoysticks.so   (+ manifest)
           #   lib/linux_aarch/libQJoysticks.so (+ manifest)
           #   lib/win64/QJoysticks.dll + QJoysticks.lib (+ manifest)

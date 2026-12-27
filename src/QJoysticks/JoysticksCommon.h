@@ -1,111 +1,82 @@
 /*
- * Copyright (c) 2015-2017 Alex Spataru <alex_spataru@outlook.com>
+ * Copyright (c) 2015-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef _QJOYSTICKS_COMMON_H
 #define _QJOYSTICKS_COMMON_H
 
+#include <QList>
 #include <QString>
 
-/**
- * @brief Represents a joystick and its properties
- *
- * This structure contains:
- *     - The numerical ID of the joystick
- *     - The sdl instance id of the joystick
- *     - The joystick display name
- *     - The number of axes operated by the joystick
- *     - The number of buttons operated by the joystick
- *     - The number of POVs operated by the joystick
- *     - A boolean value blacklisting or whitelisting the joystick
+/*
+ * QJOYSTICKS_LIBRARY is defined while building the QJoysticks shared library.
+ * QJOYSTICKS_STATIC is defined when QJoysticks is built as a static library.
+ * Applications that link against a prebuilt DLL need no defines (dllimport).
  */
-struct QJoystickDevice
-{
-   int id; /**< Holds the ID of the joystick */
-   int instanceID; /**< Holds the sdl instance id of the joystick */
-   QString name; /**< Holds the name/title of the joystick */
-   QList<int> povs; /**< Holds the values for each POV */
-   QList<double> axes; /**< Holds the values for each axis */
-   QList<bool> buttons; /**< Holds the values for each button */
-   bool blacklisted; /**< Holds \c true if the joystick is disabled */
+#if defined(_WIN32) && !defined(QJOYSTICKS_STATIC)
+#  if defined(QJOYSTICKS_LIBRARY)
+#    define QJOYSTICKS_EXPORT __declspec(dllexport)
+#  else
+#    define QJOYSTICKS_EXPORT __declspec(dllimport)
+#  endif
+#else
+#  define QJOYSTICKS_EXPORT
+#endif
+
+/**
+ * @brief A joystick and its current state.
+ *
+ * `id` is the position of the device in the QJoysticks list and changes when a device is
+ * attached or removed. `instanceID` stays the same for as long as the device is attached, and
+ * `guid` identifies the device model across sessions and USB ports.
+ */
+struct QJoystickDevice {
+  int id         = -1;       ///< Position in the QJoysticks device list
+  int instanceID = -1;       ///< Backend instance id, stable while attached
+  QString name;              ///< Display name
+  QString guid;              ///< Device GUID as 32 hex characters, empty when unknown
+  QList<int> povs;           ///< POV angles in degrees, -1 when centered
+  QList<double> axes;        ///< Axis values from -1 to 1
+  QList<bool> buttons;       ///< Button states
+  bool blacklisted = false;  ///< True when the joystick is disabled
 };
 
 /**
- * @brief Represents a joystick rumble request
- *
- * This structure contains:
- *    - A pointer to the joystick that should be rumbled
- *    - The length (in milliseconds) of the rumble effect.
- *    - The strength of the effect (from 0 to 1)
+ * @brief A rumble request for one joystick.
  */
-struct QJoystickRumble
-{
-   uint length; /**< The duration of the effect */
-   qreal strength; /**< Strength of the effect (0 to 1) */
-   QJoystickDevice *joystick; /**< The pointer to the target joystick */
+struct QJoystickRumble {
+  uint length               = 0;        ///< Duration of the effect in milliseconds
+  qreal strength            = 0;        ///< Strength of the effect, from 0 to 1
+  QJoystickDevice* joystick = nullptr;  ///< Target joystick
 };
 
 /**
- * @brief Represents an POV event that can be triggered by a joystick
- *
- * This structure contains:
- *    - A pointer to the joystick that triggered the event
- *    - The POV number/ID
- *    - The current POV angle
+ * @brief A POV (hat) change.
  */
-struct QJoystickPOVEvent
-{
-   int pov; /**< The numerical ID of the POV */
-   int angle; /**< The current angle of the POV */
-   QJoystickDevice *joystick; /**< Pointer to the device that caused the event */
+struct QJoystickPOVEvent {
+  int pov                   = 0;        ///< POV number
+  int angle                 = -1;       ///< Angle in degrees, -1 when centered
+  QJoystickDevice* joystick = nullptr;  ///< Device that caused the event
 };
 
 /**
- * @brief Represents an axis event that can be triggered by a joystick
- *
- * This structure contains:
- *    - A pointer to the joystick that caused the event
- *    - The axis number/ID
- *    - The current axis value
+ * @brief An axis change.
  */
-struct QJoystickAxisEvent
-{
-   int axis; /**< The numerical ID of the axis */
-   qreal value; /**< The value (from -1 to 1) of the axis */
-   QJoystickDevice *joystick; /**< Pointer to the device that caused the event */
+struct QJoystickAxisEvent {
+  int axis                  = 0;        ///< Axis number
+  qreal value               = 0;        ///< Axis value from -1 to 1
+  QJoystickDevice* joystick = nullptr;  ///< Device that caused the event
 };
 
 /**
- * @brief Represents a button event that can be triggered by a joystick
- *
- * This structure contains:
- *   - A pointer to the joystick that caused the event
- *   - The button number/ID
- *   - The current button state (pressed or not pressed)
+ * @brief A button press or release.
  */
-struct QJoystickButtonEvent
-{
-   int button; /**< The numerical ID of the button */
-   bool pressed; /**< Set to \c true if the button is pressed */
-   QJoystickDevice *joystick; /**< Pointer to the device that caused the event */
+struct QJoystickButtonEvent {
+  int button                = 0;        ///< Button number
+  bool pressed              = false;    ///< True when the button is pressed
+  QJoystickDevice* joystick = nullptr;  ///< Device that caused the event
 };
 
 #endif

@@ -1,479 +1,604 @@
 /*
- * Copyright (c) 2015-2017 Alex Spataru <alex_spataru@outlook.com>
+ * Copyright (c) 2015-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
-#include <QDebug>
-#include <QSettings>
 #include <QJoysticks.h>
-#include <QJoysticks/SDL_Joysticks.h>
-#include <QJoysticks/VirtualJoystick.h>
 
-QJoysticks::QJoysticks()
+#include <QJoysticks/JoystickBackend.h>
+#include <QSettings>
+#include <utility>
+
+#ifdef QJOYSTICKS_SDL
+#  include <QJoysticks/SDL_Joysticks.h>
+#endif
+
+#ifdef QJOYSTICKS_VIRTUAL_JOYSTICK
+#  include <QJoysticks/VirtualJoystick.h>
+#endif
+
+//--------------------------------------------------------------------------------------------------
+// Constructors & destructor
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Constructs the system on the SDL backend. In a build without SDL there is no backend
+ *        and available() is false; only the virtual joystick, when built, can report input.
+ */
+QJoysticks::QJoysticks(QObject* parent)
+  : QObject(parent)
+  , m_sortJoysticks(false)
+  , m_settings(nullptr)
+  , m_backend(nullptr)
+  , m_sdlJoysticks(nullptr)
+  , m_virtualJoystick(nullptr)
 {
-   /* Initialize input methods */
-   m_sdlJoysticks = new SDL_Joysticks(this);
-   m_virtualJoystick = new VirtualJoystick(this);
+#ifdef QJOYSTICKS_SDL
+  m_sdlJoysticks = new SDL_Joysticks(this);
+  m_backend      = m_sdlJoysticks;
+#endif
 
-   /* Configure SDL joysticks */
-   connect(sdlJoysticks(), &SDL_Joysticks::POVEvent, this, &QJoysticks::POVEvent);
-   connect(sdlJoysticks(), &SDL_Joysticks::axisEvent, this, &QJoysticks::axisEvent);
-   connect(sdlJoysticks(), &SDL_Joysticks::buttonEvent, this, &QJoysticks::buttonEvent);
-   connect(sdlJoysticks(), &SDL_Joysticks::countChanged, this, &QJoysticks::updateInterfaces);
-
-   /* Configure virtual joysticks */
-   connect(virtualJoystick(), &VirtualJoystick::povEvent, this, &QJoysticks::POVEvent);
-   connect(virtualJoystick(), &VirtualJoystick::axisEvent, this, &QJoysticks::axisEvent);
-   connect(virtualJoystick(), &VirtualJoystick::buttonEvent, this, &QJoysticks::buttonEvent);
-   connect(virtualJoystick(), &VirtualJoystick::enabledChanged, this, &QJoysticks::updateInterfaces);
-
-   /* React to own signals to create QML signals */
-   connect(this, &QJoysticks::POVEvent, this, &QJoysticks::onPOVEvent);
-   connect(this, &QJoysticks::axisEvent, this, &QJoysticks::onAxisEvent);
-   connect(this, &QJoysticks::buttonEvent, this, &QJoysticks::onButtonEvent);
-
-   /* Configure the settings */
-   m_sortJoyticks = 0;
-   m_settings = new QSettings(qApp->organizationName(), qApp->applicationName());
-   m_settings->beginGroup("Blacklisted Joysticks");
+  wireBackend();
 }
 
+/**
+ * @brief Constructs the system on a backend the caller provides and takes ownership of it.
+ */
+QJoysticks::QJoysticks(QJoystickBackend* backend, QObject* parent)
+  : QObject(parent)
+  , m_sortJoysticks(false)
+  , m_settings(nullptr)
+  , m_backend(backend)
+  , m_sdlJoysticks(nullptr)
+  , m_virtualJoystick(nullptr)
+{
+  if (m_backend)
+    m_backend->setParent(this);
+
+  wireBackend();
+}
+
+/**
+ * @brief The backend, the virtual joystick and the settings are children and go with the
+ *        object; the device list is cleared first so nothing reads a device mid-teardown.
+ */
 QJoysticks::~QJoysticks()
 {
-   delete m_settings;
-   delete m_sdlJoysticks;
-   delete m_virtualJoystick;
+  m_devices.clear();
 }
 
 /**
- * Returns the one and only instance of this class
+ * @brief Returns the shared instance, created on first use with the 1.x defaults: the SDL
+ *        backend and a blacklist remembered in QSettings. New code can construct its own
+ *        object instead and decide its lifetime.
  */
-QJoysticks *QJoysticks::getInstance()
+QJoysticks* QJoysticks::getInstance()
 {
-   static QJoysticks joysticks;
-   return &joysticks;
+  static QJoysticks joysticks;
+  joysticks.setBlacklistPersistent(true);
+  return &joysticks;
 }
 
 /**
- * Returns the number of joysticks that are attached to the computer and/or
- * registered with the \c QJoysticks system.
- *
- * \note This count also includes the virtual joystick (if its enabled)
+ * @brief Connects the backend and the virtual joystick to this object, then registers the
+ *        devices the backend already has.
+ */
+void QJoysticks::wireBackend()
+{
+  if (m_backend) {
+    connect(m_backend, &QJoystickBackend::POVEvent, this, &QJoysticks::POVEvent);
+    connect(m_backend, &QJoystickBackend::axisEvent, this, &QJoysticks::axisEvent);
+    connect(m_backend, &QJoystickBackend::buttonEvent, this, &QJoysticks::buttonEvent);
+    connect(m_backend, &QJoystickBackend::countChanged, this, &QJoysticks::updateInterfaces);
+    connect(m_backend, &QJoystickBackend::joystickAdded, this, &QJoysticks::joystickAdded);
+    connect(m_backend, &QJoystickBackend::joystickRemoved, this, &QJoysticks::joystickRemoved);
+  }
+
+#ifdef QJOYSTICKS_VIRTUAL_JOYSTICK
+  m_virtualJoystick = new VirtualJoystick(this);
+  connect(m_virtualJoystick, &VirtualJoystick::povEvent, this, &QJoysticks::POVEvent);
+  connect(m_virtualJoystick, &VirtualJoystick::axisEvent, this, &QJoysticks::axisEvent);
+  connect(m_virtualJoystick, &VirtualJoystick::buttonEvent, this, &QJoysticks::buttonEvent);
+  connect(m_virtualJoystick, &VirtualJoystick::enabledChanged, this, &QJoysticks::updateInterfaces);
+#endif
+
+  connect(this, &QJoysticks::POVEvent, this, &QJoysticks::onPOVEvent);
+  connect(this, &QJoysticks::axisEvent, this, &QJoysticks::onAxisEvent);
+  connect(this, &QJoysticks::buttonEvent, this, &QJoysticks::onButtonEvent);
+
+  updateInterfaces();
+}
+
+//--------------------------------------------------------------------------------------------------
+// System state
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Returns the number of registered joysticks, blacklisted ones and the virtual
+ *        joystick (when enabled) included.
  */
 int QJoysticks::count() const
 {
-   return inputDevices().count();
+  return static_cast<int>(m_devices.count());
 }
 
 /**
- * Returns the number of joysticks that are not blacklisted.
- * This can be considered the "effective" number of joysticks.
+ * @brief Returns true when the backend started and real joysticks can be read.
  */
-int QJoysticks::nonBlacklistedCount()
+bool QJoysticks::available() const
 {
-   int cnt = count();
-
-   for (int i = 0; i < count(); ++i)
-      if (isBlacklisted(i))
-         --cnt;
-
-   return cnt;
+  return m_backend && m_backend->available();
 }
 
 /**
- * Returns a list with the names of all registered joystick.
- *
- * \note This list also includes the blacklisted joysticks
- * \note This list also includes the virtual joystick (if its enabled)
+ * @brief Returns the time between two backend polls in milliseconds, or 0 without a backend.
+ */
+int QJoysticks::pollInterval() const
+{
+  return m_backend ? m_backend->pollInterval() : 0;
+}
+
+/**
+ * @brief Returns the number of joysticks that are not blacklisted.
+ */
+int QJoysticks::nonBlacklistedCount() const
+{
+  int enabled = 0;
+  for (const auto* device : m_devices)
+    if (!device->blacklisted)
+      ++enabled;
+
+  return enabled;
+}
+
+/**
+ * @brief Returns true when the blacklist is remembered in QSettings.
+ */
+bool QJoysticks::blacklistPersistent() const
+{
+  return m_settings != nullptr;
+}
+
+/**
+ * @brief Returns the names of all registered joysticks, in ID order.
  */
 QStringList QJoysticks::deviceNames() const
 {
-   QStringList names;
+  QStringList names;
+  for (const auto* device : m_devices)
+    names.append(device->name);
 
-   foreach (QJoystickDevice *joystick, inputDevices())
-      names.append(joystick->name);
-
-   return names;
+  return names;
 }
 
+//--------------------------------------------------------------------------------------------------
+// Joystick state
+//--------------------------------------------------------------------------------------------------
+
 /**
- * Returns the POV value for the given joystick \a index and \a pov ID
+ * @brief Returns the angle of a POV in degrees, or -1 when it is centered or does not exist.
  */
-int QJoysticks::getPOV(const int index, const int pov)
+int QJoysticks::getPOV(const int index, const int pov) const
 {
-   if (joystickExists(index))
-      return getInputDevice(index)->povs.at(pov);
+  const auto* device = getInputDevice(index);
+  if (!device || pov < 0 || pov >= device->povs.count())
+    return -1;
 
-   return -1;
+  return device->povs.at(pov);
 }
 
 /**
- * Returns the axis value for the given joystick \a index and \a axis ID
+ * @brief Returns the value of an axis, or 0 when it does not exist.
  */
-double QJoysticks::getAxis(const int index, const int axis)
+double QJoysticks::getAxis(const int index, const int axis) const
 {
-   if (joystickExists(index))
-      return getInputDevice(index)->axes.at(axis);
+  const auto* device = getInputDevice(index);
+  if (!device || axis < 0 || axis >= device->axes.count())
+    return 0;
 
-   return 0;
+  return device->axes.at(axis);
 }
 
 /**
- * Returns the button value for the given joystick \a index and \a button ID
+ * @brief Returns the state of a button, or false when it does not exist.
  */
-bool QJoysticks::getButton(const int index, const int button)
+bool QJoysticks::getButton(const int index, const int button) const
 {
-   if (joystickExists(index))
-      return getInputDevice(index)->buttons.at(button);
+  const auto* device = getInputDevice(index);
+  if (!device || button < 0 || button >= device->buttons.count())
+    return false;
 
-   return false;
+  return device->buttons.at(button);
 }
 
 /**
- * Returns the number of axes that the joystick at the given \a index has.
+ * @brief Returns the number of axes of a joystick, or -1 when it does not exist.
  */
-int QJoysticks::getNumAxes(const int index)
+int QJoysticks::getNumAxes(const int index) const
 {
-   if (joystickExists(index))
-      return getInputDevice(index)->axes.count();
-
-   return -1;
+  const auto* device = getInputDevice(index);
+  return device ? static_cast<int>(device->axes.count()) : -1;
 }
 
 /**
- * Returns the number of POVs that the joystick at the given \a index has.
+ * @brief Returns the number of POVs of a joystick, or -1 when it does not exist.
  */
-int QJoysticks::getNumPOVs(const int index)
+int QJoysticks::getNumPOVs(const int index) const
 {
-   if (joystickExists(index))
-      return getInputDevice(index)->povs.count();
-
-   return -1;
+  const auto* device = getInputDevice(index);
+  return device ? static_cast<int>(device->povs.count()) : -1;
 }
 
 /**
- * Returns the number of buttons that the joystick at the given \a index has.
+ * @brief Returns the number of buttons of a joystick, or -1 when it does not exist.
  */
-int QJoysticks::getNumButtons(const int index)
+int QJoysticks::getNumButtons(const int index) const
 {
-   if (joystickExists(index))
-      return getInputDevice(index)->buttons.count();
-
-   return -1;
+  const auto* device = getInputDevice(index);
+  return device ? static_cast<int>(device->buttons.count()) : -1;
 }
 
 /**
- * Returns \c true if the joystick at the given \a index is blacklisted.
+ * @brief Returns true when the joystick is blacklisted or does not exist.
  */
-bool QJoysticks::isBlacklisted(const int index)
+bool QJoysticks::isBlacklisted(const int index) const
 {
-   if (joystickExists(index))
-      return inputDevices().at(index)->blacklisted;
-
-   return true;
+  const auto* device = getInputDevice(index);
+  return device ? device->blacklisted : true;
 }
 
 /**
- * Returns \c true if the joystick at the given \a index is valid, otherwise,
- * the function returns \c false and warns the user through the console.
+ * @brief Returns true when a joystick is registered under the given ID.
  */
-bool QJoysticks::joystickExists(const int index)
+bool QJoysticks::joystickExists(const int index) const
 {
-   return (index >= 0) && (count() > index);
+  return index >= 0 && index < count();
 }
 
 /**
- * Returns the name of the given joystick
+ * @brief Returns the name of a joystick, or "Invalid Joystick" when it does not exist.
  */
-QString QJoysticks::getName(const int index)
+QString QJoysticks::getName(const int index) const
 {
-   if (joystickExists(index))
-      return m_devices.at(index)->name;
-
-   return "Invalid Joystick";
+  const auto* device = getInputDevice(index);
+  return device ? device->name : QStringLiteral("Invalid Joystick");
 }
 
 /**
- * Returns a pointer to the SDL joysticks system.
- * This can be used if you need to get more information regarding the joysticks
- * registered and managed with SDL.
+ * @brief Returns the GUID of a joystick, empty when it has none or does not exist.
  */
-SDL_Joysticks *QJoysticks::sdlJoysticks() const
+QString QJoysticks::getGuid(const int index) const
 {
-   return m_sdlJoysticks;
+  const auto* device = getInputDevice(index);
+  return device ? device->guid : QString();
 }
 
 /**
- * Returns a pointer to the virtual joystick system.
- * This can be used if you need to get more information regarding the virtual
- * joystick or want to change its properties directly.
- *
- * \note You can also change the properties of the virtual joysticks using the
- *       functions of the \c QJoysticks system class
+ * @brief Returns the instance ID of a joystick, or -1 when it does not exist.
  */
-VirtualJoystick *QJoysticks::virtualJoystick() const
+int QJoysticks::getInstanceId(const int index) const
 {
-   return m_virtualJoystick;
+  const auto* device = getInputDevice(index);
+  return device ? device->instanceID : -1;
 }
 
 /**
- * Returns a pointer to the device at the given \a index.
+ * @brief Returns the ID of the joystick with the given instance ID, or -1.
  */
-QJoystickDevice *QJoysticks::getInputDevice(const int index)
+int QJoysticks::indexOfInstance(const int instanceID) const
 {
-   if (joystickExists(index))
-      return inputDevices().at(index);
+  for (int i = 0; i < count(); ++i)
+    if (m_devices.at(i)->instanceID == instanceID)
+      return i;
 
-   return Q_NULLPTR;
+  return -1;
 }
 
 /**
- * Returns a pointer to a list containing all registered joysticks.
- * This can be used for advanced hacks or just to get all properties of each
- * joystick.
+ * @brief Returns the ID of the first joystick with the given GUID, or -1. Two devices of the
+ *        same model share a GUID; tell them apart by instance ID.
  */
-QList<QJoystickDevice *> QJoysticks::inputDevices() const
+int QJoysticks::indexOfGuid(const QString& guid) const
 {
-   return m_devices;
+  if (guid.isEmpty())
+    return -1;
+
+  for (int i = 0; i < count(); ++i)
+    if (m_devices.at(i)->guid == guid)
+      return i;
+
+  return -1;
 }
 
+//--------------------------------------------------------------------------------------------------
+// Component access
+//--------------------------------------------------------------------------------------------------
+
 /**
- * If \a sort is set to true, then the device list will put all blacklisted
- * joysticks at the end of the list
+ * @brief Returns the backend in use, or nullptr.
  */
-void QJoysticks::setSortJoysticksByBlacklistState(bool sort)
+QJoystickBackend* QJoysticks::backend() const
 {
-   if (m_sortJoyticks != sort)
-   {
-      m_sortJoyticks = sort;
-      updateInterfaces();
-   }
+  return m_backend;
 }
 
 /**
- * Blacklists or whitelists the joystick at the given \a index.
- *
- * \note This function does not have effect if the given joystick does not exist
- * \note Once the joystick is blacklisted, the joystick list will be updated
+ * @brief Returns the SDL backend, or nullptr when another backend (or none) is in use.
  */
-void QJoysticks::setBlacklisted(const int index, bool blacklisted)
+SDL_Joysticks* QJoysticks::sdlJoysticks() const
 {
-   Q_ASSERT(joystickExists(index));
-
-   /* Netrualize the joystick */
-   if (blacklisted)
-   {
-      for (int i = 0; i < getNumAxes(index); ++i)
-         emit axisChanged(index, i, 0);
-
-      for (int i = 0; i < getNumButtons(index); ++i)
-         emit buttonChanged(index, i, false);
-
-      for (int i = 0; i < getNumPOVs(index); ++i)
-         emit povChanged(index, i, 0);
-   }
-
-   /* See if blacklist value was actually changed */
-   bool changed = m_devices.at(index)->blacklisted != blacklisted;
-
-   /* Save settings */
-   m_devices.at(index)->blacklisted = blacklisted;
-   m_settings->setValue(getName(index), blacklisted);
-
-   /* Re-scan joysticks if blacklist value has changed */
-   if (changed)
-      updateInterfaces();
+  return m_sdlJoysticks;
 }
 
 /**
- * 'Rescans' for new/removed joysticks and registers them again.
+ * @brief Returns the virtual joystick, or nullptr when the library was built without it.
+ */
+VirtualJoystick* QJoysticks::virtualJoystick() const
+{
+  return m_virtualJoystick;
+}
+
+/**
+ * @brief Returns the device registered under the given ID, or nullptr.
+ */
+QJoystickDevice* QJoysticks::getInputDevice(const int index) const
+{
+  return joystickExists(index) ? m_devices.at(index) : nullptr;
+}
+
+/**
+ * @brief Returns every registered device, in ID order. The pointers are valid until the next
+ *        countChanged().
+ */
+QList<QJoystickDevice*> QJoysticks::inputDevices() const
+{
+  return m_devices;
+}
+
+//--------------------------------------------------------------------------------------------------
+// Configuration
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Rebuilds the device list from the backend and the virtual joystick, applies the
+ *        blacklist and reassigns the IDs. Runs whenever a joystick is attached or removed.
  */
 void QJoysticks::updateInterfaces()
 {
-   m_devices.clear();
+  QList<QJoystickDevice*> found;
+  if (m_backend) {
+    const auto attached = m_backend->joysticks();
+    for (auto* device : attached)
+      found.append(device);
+  }
 
-   /* Put blacklisted joysticks at the bottom of the list */
-   if (m_sortJoyticks)
-   {
-      /* Register non-blacklisted SDL joysticks */
-      foreach (QJoystickDevice *joystick, sdlJoysticks()->joysticks())
-      {
-         joystick->blacklisted = m_settings->value(joystick->name, false).toBool();
-         if (!joystick->blacklisted)
-            addInputDevice(joystick);
-      }
+#ifdef QJOYSTICKS_VIRTUAL_JOYSTICK
+  if (m_virtualJoystick && m_virtualJoystick->joystickEnabled())
+    found.append(m_virtualJoystick->joystick());
+#endif
 
-      /* Register the virtual joystick (if its not blacklisted) */
-      if (virtualJoystick()->joystickEnabled())
-      {
-         QJoystickDevice *joystick = virtualJoystick()->joystick();
-         joystick->blacklisted = m_settings->value(joystick->name, false).toBool();
+  for (auto* device : std::as_const(found))
+    device->blacklisted = storedBlacklist(device->name);
 
-         if (!joystick->blacklisted)
-         {
-            addInputDevice(joystick);
-            virtualJoystick()->setJoystickID(inputDevices().count() - 1);
-         }
-      }
+  m_devices.clear();
+  for (auto* device : std::as_const(found))
+    if (!m_sortJoysticks || !device->blacklisted)
+      m_devices.append(device);
 
-      /* Register blacklisted SDL joysticks */
-      foreach (QJoystickDevice *joystick, sdlJoysticks()->joysticks())
-      {
-         joystick->blacklisted = m_settings->value(joystick->name, false).toBool();
-         if (joystick->blacklisted)
-            addInputDevice(joystick);
-      }
+  for (auto* device : std::as_const(found))
+    if (m_sortJoysticks && device->blacklisted)
+      m_devices.append(device);
 
-      /* Register the virtual joystick (if its blacklisted) */
-      if (virtualJoystick()->joystickEnabled())
-      {
-         QJoystickDevice *joystick = virtualJoystick()->joystick();
-         joystick->blacklisted = m_settings->value(joystick->name, false).toBool();
+  for (int i = 0; i < count(); ++i)
+    m_devices.at(i)->id = i;
 
-         if (joystick->blacklisted)
-         {
-            addInputDevice(joystick);
-            virtualJoystick()->setJoystickID(inputDevices().count() - 1);
-         }
-      }
-   }
-
-   /* Sort normally */
-   else
-   {
-      /* Register SDL joysticks */
-      foreach (QJoystickDevice *joystick, sdlJoysticks()->joysticks())
-      {
-         addInputDevice(joystick);
-         joystick->blacklisted = m_settings->value(joystick->name, false).toBool();
-      }
-
-      /* Register virtual joystick */
-      if (virtualJoystick()->joystickEnabled())
-      {
-         QJoystickDevice *joystick = virtualJoystick()->joystick();
-         joystick->blacklisted = m_settings->value(joystick->name, false).toBool();
-
-         addInputDevice(joystick);
-         virtualJoystick()->setJoystickID(inputDevices().count() - 1);
-      }
-   }
-
-   emit countChanged();
+  Q_EMIT countChanged();
 }
 
 /**
- * Changes the axis value range of the virtual joystick.
- *
- * Take into account that maximum axis values supported by the \c QJoysticks
- * system is from \c -1 to \c 1.
+ * @brief Changes the time between two backend polls. Zero or less stops polling, which idles
+ *        the backend while joystick input is not wanted.
  */
-void QJoysticks::setVirtualJoystickRange(qreal range)
+void QJoysticks::setPollInterval(const int milliseconds)
 {
-   virtualJoystick()->setAxisRange(range);
+  if (m_backend)
+    m_backend->setPollInterval(milliseconds);
 }
 
 /**
- * Enables or disables the virtual joystick
+ * @brief Chooses where the blacklist lives: in QSettings, under the application's
+ *        organization and name, or in memory only. Entries made so far are carried over.
  */
-void QJoysticks::setVirtualJoystickEnabled(bool enabled)
+void QJoysticks::setBlacklistPersistent(const bool persistent)
 {
-   virtualJoystick()->setJoystickEnabled(enabled);
-}
+  if (persistent == blacklistPersistent())
+    return;
 
-void QJoysticks::setVirtualJoystickAxisSensibility(qreal sensibility)
-{
-   virtualJoystick()->setAxisSensibility(sensibility);
-}
+  if (!persistent) {
+    delete m_settings;
+    m_settings = nullptr;
+    return;
+  }
 
-/**
- * Removes all the registered joysticks and emits appropriate signals.
- */
-void QJoysticks::resetJoysticks()
-{
-   m_devices.clear();
-   emit countChanged();
-}
+  m_settings = new QSettings(this);
+  m_settings->beginGroup(QStringLiteral("Blacklisted Joysticks"));
+  for (auto it = m_blacklist.constBegin(); it != m_blacklist.constEnd(); ++it)
+    m_settings->setValue(it.key(), it.value());
 
-/**
- * Registers the given \a device to the \c QJoysticks system
- */
-void QJoysticks::addInputDevice(QJoystickDevice *device)
-{
-   Q_ASSERT(device);
-   m_devices.append(device);
+  updateInterfaces();
 }
 
 /**
- * Configures the QML-friendly signal based on the information given by the
- * \a event data and updates the joystick values
+ * @brief Changes the axis range of the virtual joystick (at most 1, for -1 to 1).
  */
-void QJoysticks::onPOVEvent(const QJoystickPOVEvent &e)
+void QJoysticks::setVirtualJoystickRange(const qreal range)
 {
-   if (e.joystick == nullptr)
-      return;
-
-   if (!isBlacklisted(e.joystick->id))
-   {
-      if (e.pov < getInputDevice(e.joystick->id)->povs.count())
-      {
-         getInputDevice(e.joystick->id)->povs[e.pov] = e.angle;
-         emit povChanged(e.joystick->id, e.pov, e.angle);
-      }
-   }
+#ifdef QJOYSTICKS_VIRTUAL_JOYSTICK
+  m_virtualJoystick->setAxisRange(range);
+#else
+  Q_UNUSED(range);
+#endif
 }
 
 /**
- * Configures the QML-friendly signal based on the information given by the
- * \a event data and updates the joystick values
+ * @brief Enables or disables the virtual joystick. Does nothing in a build without it.
  */
-void QJoysticks::onAxisEvent(const QJoystickAxisEvent &e)
+void QJoysticks::setVirtualJoystickEnabled(const bool enabled)
 {
-   if (e.joystick == nullptr)
-      return;
-
-   if (!isBlacklisted(e.joystick->id))
-   {
-      if (e.axis < getInputDevice(e.joystick->id)->axes.count())
-      {
-         getInputDevice(e.joystick->id)->axes[e.axis] = e.value;
-         emit axisChanged(e.joystick->id, e.axis, e.value);
-      }
-   }
+#ifdef QJOYSTICKS_VIRTUAL_JOYSTICK
+  m_virtualJoystick->setJoystickEnabled(enabled);
+#else
+  Q_UNUSED(enabled);
+#endif
 }
 
 /**
- * Configures the QML-friendly signal based on the information given by the
- * \a event data and updates the joystick values
+ * @brief Changes how fast a held key moves a virtual joystick axis, from 0 to 1.
  */
-void QJoysticks::onButtonEvent(const QJoystickButtonEvent &e)
+void QJoysticks::setVirtualJoystickAxisSensibility(const qreal sensibility)
 {
-   if (e.joystick == nullptr)
-      return;
+#ifdef QJOYSTICKS_VIRTUAL_JOYSTICK
+  m_virtualJoystick->setAxisSensibility(qBound<qreal>(0.0, sensibility, 1.0));
+#else
+  Q_UNUSED(sensibility);
+#endif
+}
 
-   if (!isBlacklisted(e.joystick->id))
-   {
-      if (e.button < getInputDevice(e.joystick->id)->buttons.count())
-      {
-         getInputDevice(e.joystick->id)->buttons[e.button] = e.pressed;
-         emit buttonChanged(e.joystick->id, e.button, e.pressed);
-      }
-   }
+/**
+ * @brief When @p sort is true, blacklisted joysticks are listed after the enabled ones.
+ */
+void QJoysticks::setSortJoysticksByBlacklistState(const bool sort)
+{
+  if (m_sortJoysticks == sort)
+    return;
+
+  m_sortJoysticks = sort;
+  updateInterfaces();
+}
+
+/**
+ * @brief Blacklists or whitelists a joystick. Blacklisting first reports every axis at 0,
+ *        every button released and every POV centered, so nothing downstream is left holding
+ *        the last live value of a device that just went silent.
+ */
+void QJoysticks::setBlacklisted(const int index, const bool blacklisted)
+{
+  auto* device = getInputDevice(index);
+  if (!device)
+    return;
+
+  if (blacklisted) {
+    for (int i = 0; i < device->axes.count(); ++i)
+      Q_EMIT axisChanged(index, i, 0);
+
+    for (int i = 0; i < device->buttons.count(); ++i)
+      Q_EMIT buttonChanged(index, i, false);
+
+    for (int i = 0; i < device->povs.count(); ++i)
+      Q_EMIT povChanged(index, i, -1);
+  }
+
+  const bool changed = device->blacklisted != blacklisted;
+
+  m_blacklist.insert(device->name, blacklisted);
+  if (m_settings)
+    m_settings->setValue(device->name, blacklisted);
+
+  device->blacklisted = blacklisted;
+  if (changed)
+    updateInterfaces();
+}
+
+/**
+ * @brief Rumbles a joystick at a strength from 0 to 1 for the given time. Does nothing for a
+ *        blacklisted joystick or one that cannot rumble.
+ */
+void QJoysticks::rumble(const int index, const qreal strength, const int milliseconds)
+{
+  auto* device = getInputDevice(index);
+  if (!m_backend || !device || device->blacklisted || milliseconds <= 0)
+    return;
+
+  QJoystickRumble request;
+  request.joystick = device;
+  request.strength = strength;
+  request.length   = static_cast<uint>(milliseconds);
+  m_backend->rumble(request);
+}
+
+//--------------------------------------------------------------------------------------------------
+// Event handling
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Stores a POV change and reports it by ID, unless the device is unknown, blacklisted
+ *        or has no such POV.
+ */
+void QJoysticks::onPOVEvent(const QJoystickPOVEvent& e)
+{
+  auto* device = registered(e.joystick);
+  if (!device || device->blacklisted || e.pov < 0 || e.pov >= device->povs.count())
+    return;
+
+  device->povs[e.pov] = e.angle;
+  Q_EMIT povChanged(device->id, e.pov, e.angle);
+}
+
+/**
+ * @brief Stores an axis change and reports it by ID, unless the device is unknown,
+ *        blacklisted or has no such axis.
+ */
+void QJoysticks::onAxisEvent(const QJoystickAxisEvent& e)
+{
+  auto* device = registered(e.joystick);
+  if (!device || device->blacklisted || e.axis < 0 || e.axis >= device->axes.count())
+    return;
+
+  device->axes[e.axis] = e.value;
+  Q_EMIT axisChanged(device->id, e.axis, e.value);
+}
+
+/**
+ * @brief Stores a button change and reports it by ID, unless the device is unknown,
+ *        blacklisted or has no such button.
+ */
+void QJoysticks::onButtonEvent(const QJoystickButtonEvent& e)
+{
+  auto* device = registered(e.joystick);
+  if (!device || device->blacklisted || e.button < 0 || e.button >= device->buttons.count())
+    return;
+
+  device->buttons[e.button] = e.pressed;
+  Q_EMIT buttonChanged(device->id, e.button, e.pressed);
+}
+
+//--------------------------------------------------------------------------------------------------
+// Helpers
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Returns the blacklist entry for a device name: from QSettings when the blacklist is
+ *        persistent, from memory otherwise. A name never seen is not blacklisted.
+ */
+bool QJoysticks::storedBlacklist(const QString& name) const
+{
+  if (m_settings)
+    return m_settings->value(name, m_blacklist.value(name, false)).toBool();
+
+  return m_blacklist.value(name, false);
+}
+
+/**
+ * @brief Returns the device an event points at when it is in the device list, or nullptr.
+ *        The pointer is compared, never dereferenced, so an event that outlived its device
+ *        is dropped safely.
+ */
+QJoystickDevice* QJoysticks::registered(const QJoystickDevice* device) const
+{
+  for (auto* candidate : m_devices)
+    if (candidate == device)
+      return candidate;
+
+  return nullptr;
 }
