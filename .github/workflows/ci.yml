@@ -28,8 +28,10 @@ jobs:
           - name: Linux (no SDL, scripted backend only)
             runner: ubuntu-24.04
             flags: -DQJOYSTICKS_SDL=OFF -DQJOYSTICKS_VIRTUAL_JOYSTICK=OFF
+          # Qt 6.8 links the AGL framework, which current macOS SDKs no longer ship.
           - name: macOS
             runner: macos-latest
+            qt: 6.10.1
             flags: -DQJOYSTICKS_BUILD_SHARED=OFF
           - name: Windows
             runner: windows-latest
@@ -45,10 +47,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build libdbus-1-dev libudev-dev libgl1-mesa-dev
 
-      - name: Install Qt ${{ env.QT_VERSION }}
+      - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: ${{ env.QT_VERSION }}
+          version: ${{ matrix.qt || env.QT_VERSION }}
           cache: true
 
       - name: Configure

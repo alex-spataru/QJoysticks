@@ -72,6 +72,10 @@ if(QJOYSTICKS_SDL AND NOT TARGET SDL3::SDL3)
         set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
         set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
         set(SDL_TRAY OFF CACHE BOOL "" FORCE)
+
+        # SDL refuses to configure on Linux without X11 or Wayland headers unless
+        # told that no window will ever be created, which is the case here.
+        set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
         if(QJOYSTICKS_BUILD_SHARED)
             set(CMAKE_POSITION_INDEPENDENT_CODE ON)
         endif()
