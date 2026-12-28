@@ -91,6 +91,18 @@ if(QJOYSTICKS_SDL AND NOT TARGET SDL3::SDL3)
             GIT_TAG ${QJOYSTICKS_SDL_TAG}
             GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(SDL3)
+
+        # SDL bundles its own hidapi and renames its functions to PLATFORM_hid_*,
+        # except the four macOS-only hid_darwin_* ones. A host application that
+        # also links hidapi then fails to link with duplicate symbols, so SDL's
+        # copies are renamed the same way.
+        if(APPLE AND TARGET SDL3-static)
+            target_compile_definitions(SDL3-static PRIVATE
+                hid_darwin_get_location_id=PLATFORM_hid_darwin_get_location_id
+                hid_darwin_set_open_exclusive=PLATFORM_hid_darwin_set_open_exclusive
+                hid_darwin_get_open_exclusive=PLATFORM_hid_darwin_get_open_exclusive
+                hid_darwin_is_device_open_exclusive=PLATFORM_hid_darwin_is_device_open_exclusive)
+        endif()
     else()
         find_package(SDL3 CONFIG REQUIRED)
     endif()
