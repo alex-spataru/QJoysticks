@@ -80,7 +80,7 @@ jobs:
             src/QJoysticks/SDL_Joysticks.h src/QJoysticks/SDL_Joysticks.cpp \
             src/QJoysticks/ScriptedJoysticks.h src/QJoysticks/ScriptedJoysticks.cpp \
             src/QJoysticks/VirtualJoystick.h src/QJoysticks/VirtualJoystick.cpp \
-            tests/tst_qjoysticks.cpp \
+            tests/tst_qjoysticks.cpp tests/tst_sdl_joysticks.cpp \
             examples/JoystickList/main.cpp
 
   licensing:

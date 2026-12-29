@@ -16,9 +16,30 @@
 #  include <QKeyEvent>
 #endif
 
+//--------------------------------------------------------------------------------------------------
+// Helpers
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Points QSettings at a directory of the test's own, so a case that stores the blacklist
+ *        neither reads nor writes the settings of whoever runs the suite.
+ */
+static void useSettingsIn(const QTemporaryDir& directory)
+{
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+  QCoreApplication::setOrganizationName(QStringLiteral("QJoysticksTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("tst_qjoysticks"));
+}
+
+//--------------------------------------------------------------------------------------------------
+// Suite
+//--------------------------------------------------------------------------------------------------
+
 /**
  * @brief Drives QJoysticks through the scripted backend, so every test runs with no joystick
- *        attached and no SDL event loop.
+ *        attached and no SDL event loop. The case for the shared instance is the last one:
+ *        that object lives until the process ends.
  */
 class tst_QJoysticks : public QObject {
   Q_OBJECT
@@ -29,22 +50,34 @@ private slots:
   void gamepadReportsInTheGamepadLayout();
   void rawDeviceKeepsEveryInput();
   void gamepadNamesAreTheBackendsNames();
+  void missingDeviceHasNoGamepadFacts();
   void eventsUpdateState();
+  void structEventsCarryTheDevice();
   void outOfRangeInputIsIgnored();
   void detachReassignsIds();
+  void removedDeviceLeavesTheListFirst();
   void blacklistNeutralizesAndSilences();
   void blacklistSortsLast();
   void blacklistSurvivesReattach();
   void blacklistSurvivesLeavingSettings();
+  void blacklistStaysOutOfSettingsUntilAsked();
   void lookupByGuidAndInstance();
   void rumbleReachesBackend();
   void staleEventIsDropped();
   void pollIntervalIsForwarded();
+  void scriptedBackendToleratesBadInput();
   void hatAngles_data();
   void hatAngles();
   void axisValueClamps();
+  void publicNamesStay_data();
+  void publicNamesStay();
+  void propertiesFollowTheDeviceList();
   void sdlBackendStarts();
   void keyboardJoystickReportsKeys();
+  void keyboardJoystickRangeAndRest();
+  void keyboardJoystickStepFollowsSensibility();
+  void keyboardSettersAreInertWithoutIt();
+  void sharedInstanceKeepsItsBlacklistInSettings();
 };
 
 //--------------------------------------------------------------------------------------------------
@@ -217,6 +250,31 @@ void tst_QJoysticks::gamepadNamesAreTheBackendsNames()
 }
 
 /**
+ * @brief The gamepad queries have nothing to say about a device that does not exist or a button
+ *        outside the layout, and say so instead of asserting.
+ */
+void tst_QJoysticks::missingDeviceHasNoGamepadFacts()
+{
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+  (void)backend->attachGamepad(QStringLiteral("Pad"), QStringLiteral("g"), QStringLiteral("ps5"));
+
+  QVERIFY(!joysticks.isGamepad(1));
+  QVERIFY(!joysticks.isGamepad(-1));
+  QCOMPARE(joysticks.getVendor(1), 0);
+  QCOMPARE(joysticks.getProduct(1), 0);
+  QVERIFY(joysticks.getType(1).isEmpty());
+  QVERIFY(!joysticks.hasButton(1, 0));
+  QVERIFY(joysticks.getButtonLabel(1, 0).isEmpty());
+
+  QCOMPARE(joysticks.getVendor(0), 0);
+  QCOMPARE(joysticks.getProduct(0), 0);
+  QVERIFY(!joysticks.hasButton(0, -1));
+  QVERIFY(joysticks.getButtonLabel(0, -1).isEmpty());
+  QVERIFY(joysticks.getButtonLabel(0, kQJoysticksGamepadButtons).isEmpty());
+}
+
+/**
  * @brief Detaching the first of two devices moves the second to ID 0, and its events follow.
  */
 void tst_QJoysticks::detachReassignsIds()
@@ -246,6 +304,42 @@ void tst_QJoysticks::detachReassignsIds()
   QVERIFY(!backend->setAxis(first, 1, 0.5));
   QCOMPARE(axisSpy.count(), 1);
   QCOMPARE(axisSpy.at(0).at(0).toInt(), 0);
+}
+
+/**
+ * @brief By the time countChanged() or joystickRemoved() announces a removal, the device is out
+ *        of the list. A host that reads the list in either slot is never handed a pointer to a
+ *        device that is about to be deleted.
+ */
+void tst_QJoysticks::removedDeviceLeavesTheListFirst()
+{
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+  const int first = backend->attach(QStringLiteral("First"), QStringLiteral("g1"), 1, 1, 0);
+  (void)backend->attach(QStringLiteral("Second"), QStringLiteral("g2"), 1, 1, 0);
+
+  auto* doomed         = joysticks.getInputDevice(0);
+  bool listedOnCount   = true;
+  bool listedOnRemoval = true;
+  int devicesOnRemoval = -1;
+  int announcements    = 0;
+
+  connect(&joysticks, &QJoysticks::countChanged, this, [&] {
+    listedOnCount = joysticks.inputDevices().contains(doomed);
+    ++announcements;
+  });
+  connect(&joysticks, &QJoysticks::joystickRemoved, this, [&] {
+    listedOnRemoval  = joysticks.inputDevices().contains(doomed);
+    devicesOnRemoval = joysticks.count();
+  });
+
+  QVERIFY(doomed != nullptr);
+  QVERIFY(backend->detach(first));
+
+  QCOMPARE(announcements, 1);
+  QVERIFY(!listedOnCount);
+  QVERIFY(!listedOnRemoval);
+  QCOMPARE(devicesOnRemoval, 1);
 }
 
 /**
@@ -305,6 +399,52 @@ void tst_QJoysticks::eventsUpdateState()
 
   QVERIFY(backend->setAxis(instance, 0, 7.0));
   QCOMPARE(joysticks.getAxis(0, 0), 1.0);
+}
+
+/**
+ * @brief The struct signals carry the same changes as the ID signals, each with a pointer to
+ *        the device, which is the one inputDevices() lists under that ID.
+ */
+void tst_QJoysticks::structEventsCarryTheDevice()
+{
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+  (void)backend->attach(QStringLiteral("First"), QStringLiteral("g1"), 1, 1, 0);
+  const int second = backend->attach(QStringLiteral("Second"), QStringLiteral("g2"), 2, 2, 1);
+
+  const auto devices = joysticks.inputDevices();
+  QCOMPARE(devices.count(), 2);
+  QVERIFY(devices.at(1) == joysticks.getInputDevice(1));
+  QCOMPARE(devices.at(1)->name, QStringLiteral("Second"));
+  QCOMPARE(devices.at(1)->id, 1);
+  QCOMPARE(devices.at(1)->instanceID, second);
+
+  QJoystickPOVEvent pov;
+  QJoystickAxisEvent axis;
+  QJoystickButtonEvent button;
+  connect(&joysticks, &QJoysticks::POVEvent, this, [&pov](const QJoystickPOVEvent& event) {
+    pov = event;
+  });
+  connect(&joysticks, &QJoysticks::axisEvent, this, [&axis](const QJoystickAxisEvent& event) {
+    axis = event;
+  });
+  connect(&joysticks, &QJoysticks::buttonEvent, this, [&button](const QJoystickButtonEvent& event) {
+    button = event;
+  });
+
+  QVERIFY(backend->setAxis(second, 1, 0.5));
+  QVERIFY(backend->setButton(second, 1, true));
+  QVERIFY(backend->setPOV(second, 0, 180));
+
+  QVERIFY(axis.joystick == devices.at(1));
+  QCOMPARE(axis.axis, 1);
+  QCOMPARE(axis.value, 0.5);
+  QVERIFY(button.joystick == devices.at(1));
+  QCOMPARE(button.button, 1);
+  QCOMPARE(button.pressed, true);
+  QVERIFY(pov.joystick == devices.at(1));
+  QCOMPARE(pov.pov, 0);
+  QCOMPARE(pov.angle, 180);
 }
 
 /**
@@ -470,11 +610,7 @@ void tst_QJoysticks::blacklistSurvivesLeavingSettings()
 {
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
-
-  QSettings::setDefaultFormat(QSettings::IniFormat);
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
-  QCoreApplication::setOrganizationName(QStringLiteral("QJoysticksTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("tst_qjoysticks"));
+  useSettingsIn(directory);
 
   {
     QSettings stored;
@@ -496,6 +632,45 @@ void tst_QJoysticks::blacklistSurvivesLeavingSettings()
   QVERIFY(backend->detach(instance));
   (void)backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 1, 1, 0);
   QVERIFY(joysticks.isBlacklisted(0));
+}
+
+/**
+ * @brief An object the host constructs keeps its blacklist in memory: nothing reaches QSettings
+ *        until setBlacklistPersistent(true), which writes the entries made so far, and an
+ *        object constructed later finds them there once it asks for the same.
+ */
+void tst_QJoysticks::blacklistStaysOutOfSettingsUntilAsked()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  useSettingsIn(directory);
+
+  const auto key = QStringLiteral("Blacklisted Joysticks/Pad");
+
+  {
+    auto* backend = new ScriptedJoysticks;
+    QJoysticks joysticks(backend);
+    (void)backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 1, 1, 0);
+
+    joysticks.setBlacklisted(0, true);
+    QVERIFY(QSettings().allKeys().isEmpty());
+
+    joysticks.setBlacklistPersistent(true);
+    QVERIFY(joysticks.isBlacklisted(0));
+    QCOMPARE(QSettings().value(key).toBool(), true);
+  }
+
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks restarted(backend);
+  (void)backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 1, 1, 0);
+  QVERIFY(!restarted.isBlacklisted(0));
+
+  restarted.setBlacklistPersistent(true);
+  QVERIFY(restarted.isBlacklisted(0));
+
+  restarted.setBlacklisted(0, false);
+  QVERIFY(QSettings().contains(key));
+  QCOMPARE(QSettings().value(key).toBool(), false);
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -536,6 +711,31 @@ void tst_QJoysticks::pollIntervalIsForwarded()
   none.setPollInterval(20);
   QCOMPARE(none.pollInterval(), 0);
   QVERIFY(!none.available());
+}
+
+/**
+ * @brief The scripted backend reads a shape with negative counts as empty and refuses input for
+ *        a device it does not have, so a slip in a host's own test fails that test instead of
+ *        crashing it.
+ */
+void tst_QJoysticks::scriptedBackendToleratesBadInput()
+{
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+  const int instance = backend->attach(QStringLiteral("Empty"), QString(), -1, -2, -3);
+
+  QVERIFY(joysticks.backend() == backend);
+  QCOMPARE(joysticks.count(), 1);
+  QCOMPARE(joysticks.getNumAxes(0), 0);
+  QCOMPARE(joysticks.getNumButtons(0), 0);
+  QCOMPARE(joysticks.getNumPOVs(0), 0);
+  QVERIFY(joysticks.getGuid(0).isEmpty());
+
+  QVERIFY(!backend->setAxis(instance + 1, 0, 1.0));
+  QVERIFY(!backend->setButton(instance + 1, 0, true));
+  QVERIFY(!backend->setPOV(instance + 1, 0, 90));
+  QVERIFY(!backend->detach(instance + 1));
+  QCOMPARE(joysticks.count(), 1);
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -584,6 +784,109 @@ void tst_QJoysticks::axisValueClamps()
   QCOMPARE(QJoystickBackend::axisValue(-32767), -1.0);
   QCOMPARE(QJoystickBackend::axisValue(-32768), -1.0);
   QVERIFY(qAbs(QJoystickBackend::axisValue(16384) - 0.5) < 0.001);
+}
+
+//--------------------------------------------------------------------------------------------------
+// Public names
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief The signals, slots and invokable getters that hosts and QML files outside this
+ *        repository call by name, as the meta-object spells them.
+ */
+void tst_QJoysticks::publicNamesStay_data()
+{
+  QTest::addColumn<QByteArray>("signature");
+
+  const char* const signatures[] = {
+    "countChanged()",
+    "enabledChanged(bool)",
+    "POVEvent(QJoystickPOVEvent)",
+    "axisEvent(QJoystickAxisEvent)",
+    "buttonEvent(QJoystickButtonEvent)",
+    "povChanged(int,int,int)",
+    "axisChanged(int,int,qreal)",
+    "buttonChanged(int,int,bool)",
+    "joystickAdded(QString,QString,int)",
+    "joystickRemoved(QString,QString,int)",
+    "getPOV(int,int)",
+    "getAxis(int,int)",
+    "getButton(int,int)",
+    "getNumAxes(int)",
+    "getNumPOVs(int)",
+    "getNumButtons(int)",
+    "isBlacklisted(int)",
+    "joystickExists(int)",
+    "getName(int)",
+    "getGuid(int)",
+    "getInstanceId(int)",
+    "indexOfInstance(int)",
+    "indexOfGuid(QString)",
+    "isGamepad(int)",
+    "getVendor(int)",
+    "getProduct(int)",
+    "getType(int)",
+    "hasButton(int,int)",
+    "getButtonLabel(int,int)",
+    "updateInterfaces()",
+    "setPollInterval(int)",
+    "setBlacklistPersistent(bool)",
+    "setVirtualJoystickRange(qreal)",
+    "setVirtualJoystickEnabled(bool)",
+    "setVirtualJoystickAxisSensibility(qreal)",
+    "setSortJoysticksByBlacklistState(bool)",
+    "setBlacklisted(int,bool)",
+    "rumble(int,qreal,int)",
+  };
+
+  for (const char* signature : signatures)
+    QTest::newRow(signature) << QByteArray(signature);
+}
+
+/**
+ * @brief Checks one row of the table: a failure means a name or a signature a host relies on
+ *        was renamed, removed or lost its place in the meta-object.
+ */
+void tst_QJoysticks::publicNamesStay()
+{
+  QFETCH(QByteArray, signature);
+
+  const auto normalized = QMetaObject::normalizedSignature(signature.constData());
+  QVERIFY(QJoysticks::staticMetaObject.indexOfMethod(normalized.constData()) >= 0);
+}
+
+/**
+ * @brief The properties a QML file binds to read the same list as the getters and name
+ *        countChanged() as the signal that refreshes them, and a getter or a slot answers when
+ *        it is called by name, the way the QML engine calls it.
+ */
+void tst_QJoysticks::propertiesFollowTheDeviceList()
+{
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+  const int instance = backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 2, 1, 0);
+  QVERIFY(backend->setAxis(instance, 1, 0.5));
+
+  QCOMPARE(joysticks.property("count").toInt(), 1);
+  QCOMPARE(joysticks.property("nonBlacklistedCount").toInt(), 1);
+  QCOMPARE(joysticks.property("deviceNames").toStringList(), QStringList{QStringLiteral("Pad")});
+  QCOMPARE(joysticks.property("available").toBool(), true);
+
+  const auto& meta = QJoysticks::staticMetaObject;
+  for (const char* name : {"count", "nonBlacklistedCount", "deviceNames"}) {
+    const int index = meta.indexOfProperty(name);
+    QVERIFY(index >= 0);
+    QCOMPARE(meta.property(index).notifySignal().name(), QByteArray("countChanged"));
+  }
+
+  double value = 0;
+  QVERIFY(QMetaObject::invokeMethod(
+    &joysticks, "getAxis", Q_RETURN_ARG(double, value), Q_ARG(int, 0), Q_ARG(int, 1)));
+  QCOMPARE(value, 0.5);
+
+  QVERIFY(
+    QMetaObject::invokeMethod(&joysticks, "setBlacklisted", Q_ARG(int, 0), Q_ARG(bool, true)));
+  QCOMPARE(joysticks.property("nonBlacklistedCount").toInt(), 0);
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -680,6 +983,173 @@ void tst_QJoysticks::keyboardJoystickReportsKeys()
 #else
   QSKIP("Built without the keyboard joystick");
 #endif
+}
+
+/**
+ * @brief An axis of the keyboard joystick stops at the range the host set, with the sign of the
+ *        range dropped and anything above 1 read as 1, and stays there when the key is let go.
+ *        A key that is no arrow leaves the POV where it is, and the 0 key returns every axis to
+ *        rest. Skipped in a build without the keyboard joystick.
+ */
+void tst_QJoysticks::keyboardJoystickRangeAndRest()
+{
+#ifdef QJOYSTICKS_TEST_VIRTUAL_JOYSTICK
+  QJoysticks joysticks(new ScriptedJoysticks);
+  joysticks.setVirtualJoystickEnabled(true);
+  QCOMPARE(joysticks.count(), 1);
+
+  QKeyEvent pressD(QEvent::KeyPress, Qt::Key_D, Qt::NoModifier);
+  QKeyEvent releaseD(QEvent::KeyRelease, Qt::Key_D, Qt::NoModifier);
+  QKeyEvent pressX(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier);
+  QKeyEvent pressUp(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+  QKeyEvent releaseUp(QEvent::KeyRelease, Qt::Key_Up, Qt::NoModifier);
+  QKeyEvent pressZero(QEvent::KeyPress, Qt::Key_0, Qt::NoModifier);
+  QKeyEvent releaseZero(QEvent::KeyRelease, Qt::Key_0, Qt::NoModifier);
+
+  QSignalSpy axisSpy(&joysticks, &QJoysticks::axisChanged);
+
+  joysticks.setVirtualJoystickRange(-0.5);
+  QCoreApplication::sendEvent(qApp, &pressD);
+  QTRY_COMPARE(joysticks.getAxis(0, 0), 0.5);
+  QCoreApplication::sendEvent(qApp, &releaseD);
+  QTest::qWait(50);
+  QCOMPARE(joysticks.getAxis(0, 0), 0.5);
+  for (const auto& arguments : axisSpy)
+    QVERIFY(arguments.at(2).toDouble() <= 0.5);
+
+  QCoreApplication::sendEvent(qApp, &pressUp);
+  QCoreApplication::sendEvent(qApp, &pressX);
+  QCOMPARE(joysticks.getPOV(0, 0), 0);
+  QCoreApplication::sendEvent(qApp, &releaseUp);
+  QCOMPARE(joysticks.getPOV(0, 0), -1);
+
+  QCoreApplication::sendEvent(qApp, &pressZero);
+  QCOMPARE(joysticks.getAxis(0, 0), 0.0);
+  QVERIFY(joysticks.getButton(0, 0));
+  QCoreApplication::sendEvent(qApp, &releaseZero);
+  QVERIFY(!joysticks.getButton(0, 0));
+
+  joysticks.setVirtualJoystickRange(3.0);
+  QCoreApplication::sendEvent(qApp, &pressD);
+  QTRY_COMPARE(joysticks.getAxis(0, 0), 1.0);
+  QCoreApplication::sendEvent(qApp, &releaseD);
+#else
+  QSKIP("Built without the keyboard joystick");
+#endif
+}
+
+/**
+ * @brief The sensibility sets how far one tick moves a held axis, which shows in the first
+ *        value a key press reports. Its two ends give different steps, and a value outside 0
+ *        to 1 is read as the nearest end; in 1.x it ended the application. Skipped in a build
+ *        without the keyboard joystick.
+ */
+void tst_QJoysticks::keyboardJoystickStepFollowsSensibility()
+{
+#ifdef QJOYSTICKS_TEST_VIRTUAL_JOYSTICK
+  QJoysticks joysticks(new ScriptedJoysticks);
+  joysticks.setVirtualJoystickEnabled(true);
+
+  const auto firstStep = [&joysticks](const qreal sensibility) {
+    QKeyEvent rest(QEvent::KeyPress, Qt::Key_0, Qt::NoModifier);
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_D, Qt::NoModifier);
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_D, Qt::NoModifier);
+
+    joysticks.setVirtualJoystickAxisSensibility(sensibility);
+    QCoreApplication::sendEvent(qApp, &rest);
+
+    QSignalSpy axisSpy(&joysticks, &QJoysticks::axisChanged);
+    QCoreApplication::sendEvent(qApp, &press);
+    const bool moved = axisSpy.wait(2000);
+    QCoreApplication::sendEvent(qApp, &release);
+    return moved ? axisSpy.at(0).at(2).toDouble() : 0.0;
+  };
+
+  const double atZero = firstStep(0.0);
+  const double atOne  = firstStep(1.0);
+
+  QVERIFY(atZero > 0.0);
+  QVERIFY(atOne > 0.0);
+  QVERIFY(!qFuzzyCompare(atZero, atOne));
+  QCOMPARE(firstStep(-3.0), atZero);
+  QCOMPARE(firstStep(5.0), atOne);
+#else
+  QSKIP("Built without the keyboard joystick");
+#endif
+}
+
+/**
+ * @brief In a build without the keyboard joystick its three setters do nothing: no device is
+ *        added and nothing is announced. Skipped in a build that has it.
+ */
+void tst_QJoysticks::keyboardSettersAreInertWithoutIt()
+{
+#ifndef QJOYSTICKS_TEST_VIRTUAL_JOYSTICK
+  QJoysticks joysticks(new ScriptedJoysticks);
+  QSignalSpy countSpy(&joysticks, &QJoysticks::countChanged);
+  QSignalSpy enabledSpy(&joysticks, &QJoysticks::enabledChanged);
+
+  joysticks.setVirtualJoystickEnabled(true);
+  joysticks.setVirtualJoystickRange(0.5);
+  joysticks.setVirtualJoystickAxisSensibility(0.5);
+
+  QCOMPARE(joysticks.count(), 0);
+  QCOMPARE(countSpy.count(), 0);
+  QCOMPARE(enabledSpy.count(), 0);
+  QVERIFY(joysticks.virtualJoystick() == nullptr);
+#else
+  QSKIP("Built with the keyboard joystick");
+#endif
+}
+
+//--------------------------------------------------------------------------------------------------
+// Shared instance
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief getInstance() keeps its 1.x behaviour: one object for the whole process, on the SDL
+ *        backend when there is one, with its blacklist in QSettings. Where the keyboard
+ *        joystick is built it is the device that gets blacklisted, and the entry is read back
+ *        from QSettings. The object outlives the temporary directory, so the case leaves it
+ *        idle and with its blacklist back in memory.
+ */
+void tst_QJoysticks::sharedInstanceKeepsItsBlacklistInSettings()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  useSettingsIn(directory);
+
+  auto* shared = QJoysticks::getInstance();
+  QVERIFY(shared != nullptr);
+  QVERIFY(QJoysticks::getInstance() == shared);
+  QVERIFY(shared->blacklistPersistent());
+
+#ifdef QJOYSTICKS_TEST_SDL
+  QVERIFY(shared->sdlJoysticks() != nullptr);
+  QVERIFY(shared->backend() != nullptr);
+#else
+  QVERIFY(shared->backend() == nullptr);
+  QVERIFY(!shared->available());
+#endif
+
+  shared->setPollInterval(0);
+
+#ifdef QJOYSTICKS_TEST_VIRTUAL_JOYSTICK
+  shared->setVirtualJoystickEnabled(true);
+  const int keyboard = shared->count() - 1;
+  const QString key  = QStringLiteral("Blacklisted Joysticks/") + shared->getName(keyboard);
+
+  shared->setBlacklisted(keyboard, true);
+  QCOMPARE(QSettings().value(key).toBool(), true);
+
+  shared->setBlacklisted(keyboard, false);
+  QVERIFY(QSettings().contains(key));
+  QCOMPARE(QSettings().value(key).toBool(), false);
+  shared->setVirtualJoystickEnabled(false);
+#endif
+
+  shared->setBlacklistPersistent(false);
+  QVERIFY(!shared->blacklistPersistent());
 }
 
 QTEST_GUILESS_MAIN(tst_QJoysticks)

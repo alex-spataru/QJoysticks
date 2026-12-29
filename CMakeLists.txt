@@ -44,7 +44,7 @@ set(CMAKE_AUTOMOC ON)
 #                                 in .github/workflows/tag-build-artifacts.yml
 #
 # Extras:
-#   QJOYSTICKS_BUILD_TESTS      - Build tst_qjoysticks (standalone: ON, as a subproject: OFF)
+#   QJOYSTICKS_BUILD_TESTS      - Build the test suites (standalone: ON, as a subproject: OFF)
 #   QJOYSTICKS_BUILD_EXAMPLES   - Build the QML example (OFF)
 #
 #---------------------------------------------------------------------------------------------------
