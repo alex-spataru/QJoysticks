@@ -20,6 +20,9 @@ class tst_QJoysticks : public QObject {
 private slots:
   void emptySystem();
   void attachRegistersDevice();
+  void gamepadReportsInTheGamepadLayout();
+  void rawDeviceKeepsEveryInput();
+  void gamepadNamesAreTheBackendsNames();
   void eventsUpdateState();
   void outOfRangeInputIsIgnored();
   void detachReassignsIds();
@@ -85,6 +88,124 @@ void tst_QJoysticks::attachRegistersDevice()
   QCOMPARE(joysticks.getPOV(0, 0), -1);
   QCOMPARE(joysticks.deviceNames(), QStringList{QStringLiteral("Pad")});
   QVERIFY(!joysticks.isBlacklisted(0));
+}
+
+/**
+ * @brief A gamepad has the gamepad shape whatever the pad: six axes, the full button list with
+ *        the D-pad in it, and no POV, so a POV event for it is dropped.
+ */
+void tst_QJoysticks::gamepadReportsInTheGamepadLayout()
+{
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+
+  const int instance =
+    backend->attachGamepad(QStringLiteral("Pad"), QStringLiteral("g"), QStringLiteral("xboxone"));
+
+  QVERIFY(joysticks.isGamepad(0));
+  QCOMPARE(joysticks.getType(0), QStringLiteral("xboxone"));
+  QCOMPARE(joysticks.getNumAxes(0), kQJoysticksGamepadAxes);
+  QCOMPARE(joysticks.getNumButtons(0), kQJoysticksGamepadButtons);
+  QCOMPARE(joysticks.getNumPOVs(0), 0);
+  QVERIFY(joysticks.hasButton(0, 11));
+  QVERIFY(!joysticks.hasButton(0, kQJoysticksGamepadButtons));
+  QCOMPARE(joysticks.getButtonLabel(0, 0), QStringLiteral("A"));
+  QVERIFY(joysticks.getButtonLabel(0, 11).isEmpty());
+
+  QSignalSpy buttonSpy(&joysticks, &QJoysticks::buttonChanged);
+  QSignalSpy povSpy(&joysticks, &QJoysticks::povChanged);
+
+  QVERIFY(backend->setButton(instance, 11, true));
+  QVERIFY(backend->setPOV(instance, 0, 0));
+
+  QCOMPARE(buttonSpy.count(), 1);
+  QCOMPARE(buttonSpy.at(0).at(1).toInt(), 11);
+  QVERIFY(joysticks.getButton(0, 11));
+  QCOMPARE(povSpy.count(), 0);
+}
+
+/**
+ * @brief A device that is not a gamepad keeps every axis its driver reports, over the whole
+ *        range, and has no gamepad facts: nothing is reordered, dropped or rescaled.
+ */
+void tst_QJoysticks::rawDeviceKeepsEveryInput()
+{
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+
+  const int instance = backend->attach(QStringLiteral("Throttle"), QStringLiteral("g"), 8, 4, 1);
+
+  QVERIFY(!joysticks.isGamepad(0));
+  QVERIFY(joysticks.getType(0).isEmpty());
+  QCOMPARE(joysticks.getNumAxes(0), 8);
+  QCOMPARE(joysticks.getNumPOVs(0), 1);
+  QVERIFY(joysticks.hasButton(0, 3));
+  QVERIFY(!joysticks.hasButton(0, 4));
+  QVERIFY(joysticks.getButtonLabel(0, 0).isEmpty());
+
+  QVERIFY(backend->setAxis(instance, 6, 1.0));
+  QVERIFY(backend->setAxis(instance, 7, -1.0));
+  QVERIFY(backend->setPOV(instance, 0, 90));
+
+  QCOMPARE(joysticks.getAxis(0, 6), 1.0);
+  QCOMPARE(joysticks.getAxis(0, 7), -1.0);
+  QCOMPARE(joysticks.getPOV(0, 0), 90);
+}
+
+/**
+ * @brief The names of the gamepad layout are the ones SDL's mapping strings use, in SDL's
+ *        order. A host that writes them to a file keeps the same list; this is where a change
+ *        in SDL would show.
+ */
+void tst_QJoysticks::gamepadNamesAreTheBackendsNames()
+{
+#ifdef QJOYSTICKS_TEST_SDL
+  const QStringList axes{QStringLiteral("leftx"),
+                         QStringLiteral("lefty"),
+                         QStringLiteral("rightx"),
+                         QStringLiteral("righty"),
+                         QStringLiteral("lefttrigger"),
+                         QStringLiteral("righttrigger")};
+  const QStringList buttons{QStringLiteral("a"),
+                            QStringLiteral("b"),
+                            QStringLiteral("x"),
+                            QStringLiteral("y"),
+                            QStringLiteral("back"),
+                            QStringLiteral("guide"),
+                            QStringLiteral("start"),
+                            QStringLiteral("leftstick"),
+                            QStringLiteral("rightstick"),
+                            QStringLiteral("leftshoulder"),
+                            QStringLiteral("rightshoulder"),
+                            QStringLiteral("dpup"),
+                            QStringLiteral("dpdown"),
+                            QStringLiteral("dpleft"),
+                            QStringLiteral("dpright"),
+                            QStringLiteral("misc1"),
+                            QStringLiteral("paddle1"),
+                            QStringLiteral("paddle2"),
+                            QStringLiteral("paddle3"),
+                            QStringLiteral("paddle4"),
+                            QStringLiteral("touchpad"),
+                            QStringLiteral("misc2"),
+                            QStringLiteral("misc3"),
+                            QStringLiteral("misc4"),
+                            QStringLiteral("misc5"),
+                            QStringLiteral("misc6")};
+
+  QCOMPARE(axes.count(), kQJoysticksGamepadAxes);
+  QCOMPARE(buttons.count(), kQJoysticksGamepadButtons);
+  for (int i = 0; i < axes.count(); ++i)
+    QCOMPARE(QJoysticks::gamepadAxisName(i), axes.at(i));
+
+  for (int i = 0; i < buttons.count(); ++i)
+    QCOMPARE(QJoysticks::gamepadButtonName(i), buttons.at(i));
+
+  QVERIFY(QJoysticks::gamepadAxisName(-1).isEmpty());
+  QVERIFY(QJoysticks::gamepadButtonName(kQJoysticksGamepadButtons).isEmpty());
+#else
+  QSKIP("Built without SDL");
+#endif
 }
 
 /**
