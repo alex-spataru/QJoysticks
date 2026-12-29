@@ -1,0 +1,42 @@
+version = 1
+SPDX-PackageName = "QJoysticks"
+SPDX-PackageSupplier = "Alex Spataru <alex_spataru@outlook.com>"
+SPDX-PackageDownloadLocation = "https://github.com/alex-spataru/QJoysticks"
+
+# ------------------------------------------------------------------------------------------------
+# Every C++, QML, CMake and hook file states its copyright and license in its own header. The
+# files below cannot carry one (binary, or a format where a comment is noise or not allowed), so
+# they are declared here. All of it is first-party work under the license of the library.
+#
+# SDL3 is not in this repository: the build fetches it, and it stays under its own zlib license.
+# ------------------------------------------------------------------------------------------------
+
+# Project documentation and the agent rules.
+[[annotations]]
+path = [
+  "README.md",
+  "CLAUDE.md",
+]
+SPDX-FileCopyrightText = "2015-2026 Alex Spataru <alex_spataru@outlook.com>"
+SPDX-License-Identifier = "MIT"
+
+# Repository, formatter, CI and harness configuration.
+[[annotations]]
+path = [
+  ".gitignore",
+  ".gitattributes",
+  ".clang-format",
+  ".github/**",
+  ".claude/settings.json",
+]
+SPDX-FileCopyrightText = "2015-2026 Alex Spataru <alex_spataru@outlook.com>"
+SPDX-License-Identifier = "MIT"
+
+# The example's resource list and its screenshot.
+[[annotations]]
+path = [
+  "examples/JoystickList/qml.qrc",
+  "examples/JoystickList/screenshot.png",
+]
+SPDX-FileCopyrightText = "2015-2026 Alex Spataru <alex_spataru@outlook.com>"
+SPDX-License-Identifier = "MIT"
