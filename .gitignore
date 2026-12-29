@@ -1,16 +1,8 @@
-
-# General
+# macOS system files
 .DS_Store
 .AppleDouble
 .LSOverride
-
-# Icon must end with two \r
-Icon
-
-# Thumbnails
 ._*
-
-# Files that might appear in the root of a volume
 .DocumentRevisions-V100
 .fseventsd
 .Spotlight-V100
@@ -18,23 +10,90 @@ Icon
 .Trashes
 .VolumeIcon.icns
 .com.apple.timemachine.donotpresent
-
-# Directories potentially created on remote AFP share
 .AppleDB
 .AppleDesktop
-Network Trash Folder
-Temporary Items
 .apdisk
 
-# Qt project file
-*.pro.user
+# Windows and Linux system files
+Thumbs.db
+Desktop.ini
+*~
+.directory
 
-# Build files
-*build-*
-**/build
+# AI stuff: ignore every .claude except the shared, committed config (the project
+# settings with their permission rules and hooks, the hook scripts they invoke, and
+# repo skills). settings.local.json stays personal and ignored.
+.claude/
+!/.claude/
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
+!/.claude/skills/
 
-# Custom folders
-.vscode
-.build
+# Python caches (hook scripts)
+__pycache__/
+*.py[cod]
 
-!.github/workflows/*.yml
+# Build outputs. Anchored to directories: an unanchored "*build-*" also matches
+# source files such as .github/workflows/tag-build-artifacts.yml.
+/build*/
+*/build*/
+/.build/
+/out/
+cmake-build-*/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+CMakeSettings.json
+compile_commands.json
+cmake_install.cmake
+install_manifest.txt
+_deps/
+Testing/
+
+# Qt artifacts
+*.autosave
+*.user
+*.user.*
+*.qmake.stash
+*.moc
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+*.qmlc
+*.jsc
+*.qmlls.ini
+.qtcreator/
+
+# Compiled objects and libraries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+
+# IDE configs
+.vscode/
+*.code-workspace
+.idea/
+.vs/
+.cache/
+.clangd/
+*.creator
+*.creator.*
+*.kdev*
+*.xcworkspace/
+*.xcuserstate
+*.xcuserdatad/
+
+# Release archives produced by the tag workflow
+*.zip
+*.tar.gz

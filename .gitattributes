@@ -1,3 +1,20 @@
-doc/* linguist-documentation
-lib/* linguist-vendored
-etc/* linguist-vendored
+# Force LF in the repository and in the working tree on every platform, whatever a
+# contributor's core.autocrlf says. clang-format is pinned to LF as well.
+* text=auto eol=lf
+
+# Windows-only scripts need CRLF for cmd.exe.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Binary assets are never normalized.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.icns  binary
+*.zip   binary
+
+# Keep the harness and the example out of the language statistics.
+.claude/**   linguist-vendored
+examples/**  linguist-documentation
