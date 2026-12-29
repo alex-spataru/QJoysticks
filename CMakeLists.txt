@@ -196,8 +196,8 @@ target_link_libraries(QJoysticks PUBLIC Qt6::Core)
 #---------------------------------------------------------------------------------------------------
 #
 # SDL backend:
-#   SDL3 is linked PRIVATE. SDL_Joysticks.cpp is the only file that includes an SDL header, so
-#   hosts and users of the shared library compile without SDL on their include path.
+#   SDL3 is linked PRIVATE. SDL_Joysticks.cpp is the only library file that includes an SDL
+#   header, so hosts and users of the shared library compile without SDL on their include path.
 #
 # Keyboard joystick:
 #   Gui is linked PRIVATE: only VirtualJoystick.cpp includes a Gui header (QKeyEvent), and no

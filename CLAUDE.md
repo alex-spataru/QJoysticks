@@ -12,10 +12,11 @@ Serial Studio is one such host.
 src/QJoysticks.h/.cpp               the public class: device list, blacklist, QML getters
 src/QJoysticks/JoysticksCommon.h    the device and event structs, the export macro
 src/QJoysticks/JoystickBackend.*    the backend interface and the conversions every backend shares
-src/QJoysticks/SDL_Joysticks.*      the SDL3 backend (the only file that includes SDL)
+src/QJoysticks/SDL_Joysticks.*      the SDL3 backend (the only library file that includes SDL)
 src/QJoysticks/ScriptedJoysticks.*  a backend driven from code, for tests here and in hosts
 src/QJoysticks/VirtualJoystick.*    optional keyboard joystick (needs Qt Gui)
-tests/tst_qjoysticks.cpp            Qt Test suite, run by ctest
+tests/tst_qjoysticks.cpp            Qt Test suite on the scripted backend, run by ctest
+tests/tst_sdl_joysticks.cpp         Qt Test suite on the SDL backend and SDL's virtual joysticks
 examples/JoystickList/              QML example
 REUSE.toml, LICENSES/               licensing of every file (REUSE), checked in CI
 .claude/settings.json, hooks/       permission rules and hooks that back the rules below
@@ -50,8 +51,10 @@ REUSE.toml, LICENSES/               licensing of every file (REUSE), checked in 
 - **The public API is consumed by projects that are not in this repository.** Do not rename or
   remove a public signal, slot, struct field or `Q_INVOKABLE`. Adding is fine. `getInstance()`
   stays, with its 1.x behaviour (shared object, blacklist in `QSettings`).
-- **SDL stays behind one file.** Only `SDL_Joysticks.cpp` includes SDL. No public header may
-  include an SDL header: hosts and the shared SDK compile without SDL on the include path.
+- **SDL stays behind one file.** In the library, only `SDL_Joysticks.cpp` includes SDL. No
+  public header may include an SDL header: hosts and the shared SDK compile without SDL on the
+  include path. The one file outside the library that includes SDL is
+  `tests/tst_sdl_joysticks.cpp`, which plugs in SDL's virtual joysticks.
 - **Start joysticks only.** `SDL_InitSubSystem(SDL_INIT_GAMEPAD)` and the matching
   `SDL_QuitSubSystem`. Never `SDL_Init` with audio or video, and never `SDL_Quit`: hosts build
   SDL without those subsystems and may use SDL themselves.
@@ -109,16 +112,27 @@ The repository is REUSE-compliant and CI runs `reuse lint`.
 
 ## Tests
 
-`tests/tst_qjoysticks.cpp` runs under `ctest` and needs no hardware: it drives `QJoysticks`
-through `ScriptedJoysticks`. One case starts the real SDL backend with nothing attached and
-skips itself where SDL cannot start.
+Two suites run under `ctest`, and neither needs hardware.
+
+- `tests/tst_qjoysticks.cpp` drives `QJoysticks` through `ScriptedJoysticks`. One case starts
+  the real SDL backend with nothing attached and skips itself where SDL cannot start.
+- `tests/tst_sdl_joysticks.cpp` drives the SDL backend with SDL's virtual joystick driver:
+  hot-plug, the raw and the gamepad layout, rumble. It is built only with `QJOYSTICKS_SDL`,
+  from the library's sources next to one SDL3 and not linked to the library, because a shared
+  QJoysticks hides its SDL. It skips itself where SDL cannot start.
+
+The rules for both:
 
 - A behaviour change comes with a test in the same commit.
 - Test what a host can observe (signals, getters), not private state.
-- Nothing in the suite may need a joystick or a display, or touch the user's settings: a case
+- Nothing in a suite may need a joystick or a display, or touch the user's settings: a case
   that needs `QSettings` points it at a temporary directory first.
-- Behaviour that only hardware can show (hot-plug, a controller's axis order) is named in
-  chat as unverified, with the device it needs.
+- A case that calls `getInstance()` is the last one of its suite: that object lives until the
+  process ends, and on SDL it would drain the event queue under the cases after it.
+- An SDL case finds its device by instance ID and reads only that device's events: the
+  machine that runs the suite may have joysticks of its own.
+- Behaviour that only hardware can show (a real controller's mapping and axis order, a
+  driver's hot-plug quirks) is named in chat as unverified, with the device it needs.
 
 ## Build Options
 
@@ -128,7 +142,7 @@ skips itself where SDL cannot start.
 | `QJOYSTICKS_SDL` | ON | ON | Build the SDL3 backend |
 | `QJOYSTICKS_FETCH_SDL` | ON | ON | Fetch SDL3 at `QJOYSTICKS_SDL_TAG` and embed it; OFF uses `find_package` |
 | `QJOYSTICKS_VIRTUAL_JOYSTICK` | ON | OFF | Keyboard joystick; adds Qt Gui |
-| `QJOYSTICKS_BUILD_TESTS` | ON | OFF | Build `tst_qjoysticks` |
+| `QJOYSTICKS_BUILD_TESTS` | ON | OFF | Build `tst_qjoysticks` and, with SDL, `tst_sdl_joysticks` |
 | `QJOYSTICKS_BUILD_EXAMPLES` | OFF | OFF | Build the QML example |
 
 A host that already defines an `SDL3::SDL3` target is given that target and nothing is fetched.

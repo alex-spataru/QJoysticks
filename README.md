@@ -188,7 +188,7 @@ const int pad = backend->attachGamepad("Test pad", "0300beef", "xboxone");
 
 `attach()` takes the number of axes, buttons and POVs. `attachGamepad()` adds a device in the gamepad layout. Both return the instance ID the other calls take.
 
-The library's own suite runs the same way:
+The library's own tests need no device either. One suite uses the scripted backend as above; a second, built with the SDL backend, plugs SDL's virtual joysticks into the real one. Both run under `ctest`:
 
 ```
 cmake -S . -B build
