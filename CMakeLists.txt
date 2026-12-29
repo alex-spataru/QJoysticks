@@ -16,7 +16,7 @@ cmake_minimum_required(VERSION 3.22)
 #---------------------------------------------------------------------------------------------------
 
 project(QJoysticks
-  VERSION 2.0.0
+  VERSION 2.0.1
   DESCRIPTION "Qt joystick input library (SDL3 statically embedded)"
   LANGUAGES C CXX
 )
