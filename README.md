@@ -165,7 +165,7 @@ joysticks.setVirtualJoystickEnabled(true);
 | 1 to 9 | Buttons 1 to 9 |
 | 0 | Button 0, and returns every axis to rest |
 
-The keys are fixed. `enabledChanged(bool)` reports the keyboard joystick being turned on or off. `setVirtualJoystickRange()` limits how far an axis travels (1 is full travel) and `setVirtualJoystickAxisSensibility()` sets how fast it gets there, from 0 to 1. The POV reads like any other: 0 is up and -1 is centered. It reports as an ordinary joystick, not as a gamepad. Without the option, the three functions do nothing.
+The keys are fixed. `enabledChanged(bool)` reports the keyboard joystick being turned on or off. `setVirtualJoystickRange()` limits how far an axis travels (1 is full travel) and `setVirtualJoystickAxisSensibility()` sets how fine its steps are, from 0 (coarsest, the axis gets there fastest) to 1 (finest and slowest). The POV reads like any other: 0 is up and -1 is centered. It reports as an ordinary joystick, not as a gamepad. Without the option, the three functions do nothing.
 
 ## Testing without a joystick
 

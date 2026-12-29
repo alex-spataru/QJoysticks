@@ -163,8 +163,10 @@ void VirtualJoystick::setJoystickEnabled(const bool enabled)
 }
 
 /**
- * @brief Changes how fast a held key moves an axis, from 0 (slowest) to 1 (fastest). A value
- *        outside that range is brought to the nearest end: a library never ends the
+ * @brief Changes how far one tick moves an axis whose key is held, from 0 (the largest step, so
+ *        the axis crosses its travel fastest) to 1 (the smallest step, for the finest control
+ *        and the slowest axis). That is the scale 1.x had, and hosts have values tuned to it.
+ *        A value outside that range is brought to the nearest end: a library never ends the
  *        application that uses it.
  */
 void VirtualJoystick::setAxisSensibility(const qreal sensibility)

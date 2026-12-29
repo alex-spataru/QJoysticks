@@ -563,7 +563,8 @@ void QJoysticks::setVirtualJoystickEnabled(const bool enabled)
 }
 
 /**
- * @brief Changes how fast a held key moves a virtual joystick axis, from 0 to 1.
+ * @brief Changes how fine the steps of a held virtual joystick axis are, from 0 (coarsest, so
+ *        the axis moves fastest) to 1 (finest and slowest).
  */
 void QJoysticks::setVirtualJoystickAxisSensibility(const qreal sensibility)
 {

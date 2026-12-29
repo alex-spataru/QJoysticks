@@ -1040,9 +1040,10 @@ void tst_QJoysticks::keyboardJoystickRangeAndRest()
 
 /**
  * @brief The sensibility sets how far one tick moves a held axis, which shows in the first
- *        value a key press reports. Its two ends give different steps, and a value outside 0
- *        to 1 is read as the nearest end; in 1.x it ended the application. Skipped in a build
- *        without the keyboard joystick.
+ *        value a key press reports. The scale is the one 1.x had, which hosts have values
+ *        tuned to: 0 gives the largest step and 1 the smallest. A value outside 0 to 1 is read
+ *        as the nearest end; in 1.x it ended the application. Skipped in a build without the
+ *        keyboard joystick.
  */
 void tst_QJoysticks::keyboardJoystickStepFollowsSensibility()
 {
@@ -1070,7 +1071,7 @@ void tst_QJoysticks::keyboardJoystickStepFollowsSensibility()
 
   QVERIFY(atZero > 0.0);
   QVERIFY(atOne > 0.0);
-  QVERIFY(!qFuzzyCompare(atZero, atOne));
+  QVERIFY(atOne < atZero);
   QCOMPARE(firstStep(-3.0), atZero);
   QCOMPARE(firstStep(5.0), atOne);
 #else
