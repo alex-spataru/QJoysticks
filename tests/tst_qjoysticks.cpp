@@ -1112,7 +1112,8 @@ void tst_QJoysticks::keyboardSettersAreInertWithoutIt()
  *        backend when there is one, with its blacklist in QSettings. Where the keyboard
  *        joystick is built it is the device that gets blacklisted, and the entry is read back
  *        from QSettings. The object outlives the temporary directory, so the case leaves it
- *        idle and with its blacklist back in memory.
+ *        idle and with its blacklist back in memory, where a later getInstance() leaves it:
+ *        the default is given once, not forced on every call.
  */
 void tst_QJoysticks::sharedInstanceKeepsItsBlacklistInSettings()
 {
@@ -1150,6 +1151,8 @@ void tst_QJoysticks::sharedInstanceKeepsItsBlacklistInSettings()
 #endif
 
   shared->setBlacklistPersistent(false);
+  QVERIFY(!shared->blacklistPersistent());
+  QVERIFY(QJoysticks::getInstance() == shared);
   QVERIFY(!shared->blacklistPersistent());
 }
 

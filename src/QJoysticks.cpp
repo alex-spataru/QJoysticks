@@ -70,13 +70,20 @@ QJoysticks::~QJoysticks()
 
 /**
  * @brief Returns the shared instance, created on first use with the 1.x defaults: the SDL
- *        backend and a blacklist remembered in QSettings. New code can construct its own
- *        object instead and decide its lifetime.
+ *        backend and a blacklist remembered in QSettings. That default is applied once, when
+ *        the object is created: a host that moves the blacklist back to memory keeps it there
+ *        however often it asks for the instance. New code can construct its own object instead
+ *        and decide its lifetime.
  */
 QJoysticks* QJoysticks::getInstance()
 {
   static QJoysticks joysticks;
-  joysticks.setBlacklistPersistent(true);
+  static const bool persistent = [] {
+    joysticks.setBlacklistPersistent(true);
+    return true;
+  }();
+
+  Q_UNUSED(persistent);
   return &joysticks;
 }
 
