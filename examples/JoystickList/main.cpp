@@ -1,91 +1,62 @@
 /*
- * Copyright (c) 2015-2016 Alex Spataru <alex_spataru@outlook.com>
+ * Copyright (c) 2015-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
-
-#include <QPalette>
-#include <QQmlContext>
-#include <QApplication>
-#include <QStyleFactory>
-#include <QQmlApplicationEngine>
 
 #include <QJoysticks.h>
 
-#ifdef Q_OS_WIN
-#   ifdef main
-#      undef main
-#   endif
-#endif
+#include <QApplication>
+#include <QPalette>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QStyleFactory>
 
-void configureDarkStyle()
+/**
+ * @brief Gives the application the Fusion style with a dark palette, so the example looks the
+ *        same on every desktop.
+ */
+static void configureDarkStyle()
 {
-   qApp->setStyle(QStyleFactory::create("Fusion"));
-   QPalette darkPalette;
-   darkPalette.setColor(QPalette::BrightText, Qt::red);
-   darkPalette.setColor(QPalette::WindowText, Qt::white);
-   darkPalette.setColor(QPalette::ToolTipBase, Qt::white);
-   darkPalette.setColor(QPalette::ToolTipText, Qt::white);
-   darkPalette.setColor(QPalette::Text, Qt::white);
-   darkPalette.setColor(QPalette::ButtonText, Qt::white);
-   darkPalette.setColor(QPalette::HighlightedText, Qt::black);
-   darkPalette.setColor(QPalette::Window, QColor(53, 53, 53));
-   darkPalette.setColor(QPalette::Base, QColor(25, 25, 25));
-   darkPalette.setColor(QPalette::AlternateBase, QColor(53, 53, 53));
-   darkPalette.setColor(QPalette::Button, QColor(53, 53, 53));
-   darkPalette.setColor(QPalette::Link, QColor(42, 130, 218));
-   darkPalette.setColor(QPalette::Highlight, QColor(42, 130, 218));
-   qApp->setPalette(darkPalette);
+  QPalette palette;
+  palette.setColor(QPalette::Text, Qt::white);
+  palette.setColor(QPalette::BrightText, Qt::red);
+  palette.setColor(QPalette::WindowText, Qt::white);
+  palette.setColor(QPalette::ButtonText, Qt::white);
+  palette.setColor(QPalette::ToolTipBase, Qt::white);
+  palette.setColor(QPalette::ToolTipText, Qt::white);
+  palette.setColor(QPalette::HighlightedText, Qt::black);
+  palette.setColor(QPalette::Base, QColor(25, 25, 25));
+  palette.setColor(QPalette::Window, QColor(53, 53, 53));
+  palette.setColor(QPalette::Button, QColor(53, 53, 53));
+  palette.setColor(QPalette::Link, QColor(42, 130, 218));
+  palette.setColor(QPalette::Highlight, QColor(42, 130, 218));
+  palette.setColor(QPalette::AlternateBase, QColor(53, 53, 53));
+
+  QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+  QApplication::setPalette(palette);
 }
 
-int main(int argc, char *argv[])
+/**
+ * @brief Shows the attached joysticks in a QML window. The keyboard joystick is turned on so
+ *        there is something to look at with no device attached, and the QJoysticks object is
+ *        declared before the engine so that it outlives the QML that reads it.
+ */
+int main(int argc, char* argv[])
 {
-   QApplication app(argc, argv);
-   QQmlApplicationEngine qmlEngine;
+  QApplication app(argc, argv);
+  configureDarkStyle();
 
-   /*
-    * Make the application use the Fusion style + dark palette
-    */
-   configureDarkStyle();
+  QJoysticks joysticks;
+  joysticks.setVirtualJoystickRange(1);
+  joysticks.setVirtualJoystickEnabled(true);
+  joysticks.setVirtualJoystickAxisSensibility(0.7);
 
-   /*
-    * QJoysticks is single instance, you can use the "getInstance()" function
-    * directly if you want, or you can create a pointer to it to make code
-    * easier to read;
-    */
-   QJoysticks *instance = QJoysticks::getInstance();
+  QQmlApplicationEngine engine;
+  engine.rootContext()->setContextProperty(QStringLiteral("QJoysticks"), &joysticks);
+  engine.load(QUrl(QStringLiteral("qrc:/main.qml")));
+  if (engine.rootObjects().isEmpty())
+    return 1;
 
-   /* Enable the virtual joystick */
-   instance->setVirtualJoystickRange(1);
-   instance->setVirtualJoystickEnabled(true);
-   instance->setVirtualJoystickAxisSensibility(0.7);
-
-   /*
-    * Register the QJoysticks with the QML engine, so that the QML interface
-    * can easilly use it.
-    */
-   qmlEngine.rootContext()->setContextProperty("QJoysticks", instance);
-
-   /*
-    * Load main.qml and run the application.
-    */
-   qmlEngine.load(QUrl(QStringLiteral("qrc:/main.qml")));
-
-   return app.exec();
+  return QApplication::exec();
 }

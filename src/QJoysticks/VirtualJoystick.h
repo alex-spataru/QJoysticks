@@ -1,112 +1,76 @@
 /*
- * Copyright (c) 2015-2017 Alex Spataru <alex_spataru@outlook.com>
+ * Copyright (c) 2015-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
-#ifndef _QJOYSTICKS_JOYSTICK_H
-#define _QJOYSTICKS_JOYSTICK_H
-
-#include <QWidget>
-#include <QKeyEvent>
-#include <QApplication>
-#include <QTimer>
-#include <QScopedPointer>
+#pragma once
 
 #include <QJoysticks/JoysticksCommon.h>
+#include <QList>
+#include <QObject>
+#include <QTimer>
 
-#define AXIS_AD 0
-#define AXIS_SW 1
-#define AXIS_QE 2
-#define AXIS_UO 3
-#define AXIS_JL 4
-#define AXIS_KI 5
-
-enum AxisState : qint8
-{
-
-   INCREASE = -1,
-   STILL = 0,
-   DECREASE = 1
-
-};
-
-const qint16 AXIS_MINIMUM_VIRTUAL_JOYSTICK { -32767 };
-const qint16 AXIS_MAXIMUM_VIRTUAL_JOYSTICK { 32767 };
-
-const int NUMBER_OF_AXES { 6 };
-const int NUMBER_OF_BUTTONS { 10 };
+class QKeyEvent;
 
 /**
- * \brief Translates keyboard input to joystick input
+ * @brief A joystick played on the keyboard, for an application with no device attached.
  *
- * This class implements a virtual joystick device that uses the computer's
- * keyboard as means to get the axis, button and POV values of the joystick.
+ * While enabled, it watches the key events of the whole application and reports them as one
+ * joystick with six axes, ten buttons and one POV:
+ *
+ *   A/D, S/W   axes 0 and 1 (left stick)      J/L, K/I   axes 4 and 5 (right stick)
+ *   Q/E        axis 2 (left trigger)          U/O        axis 3 (right trigger)
+ *   arrows     the POV                        0 to 9     the buttons; 0 also rests every axis
+ *
+ * A held key moves its axis a step on every tick of a timer, so an axis travels instead of
+ * jumping to its end, and it stays where it was left when the key is released. The device is
+ * an ordinary joystick, not a gamepad, and QJoysticks always lists it last.
  */
-class VirtualJoystick : public QObject
-{
-   Q_OBJECT
+class VirtualJoystick : public QObject {
+  Q_OBJECT
 
 signals:
-   void enabledChanged();
-   void povEvent(const QJoystickPOVEvent &event);
-   void axisEvent(const QJoystickAxisEvent &event);
-   void buttonEvent(const QJoystickButtonEvent &event);
+  void enabledChanged();
+  void povEvent(const QJoystickPOVEvent& event);
+  void axisEvent(const QJoystickAxisEvent& event);
+  void buttonEvent(const QJoystickButtonEvent& event);
 
 public:
-   VirtualJoystick(QObject *parent = Q_NULLPTR);
+  explicit VirtualJoystick(QObject* parent = nullptr);
 
-   qreal axisRange() const;
-   bool joystickEnabled() const;
-   QJoystickDevice *joystick();
+  [[nodiscard]] qreal axisRange() const;
+  [[nodiscard]] bool joystickEnabled() const;
+  [[nodiscard]] QJoystickDevice* joystick();
 
 public slots:
-   void setJoystickID(int id);
-   void setAxisRange(qreal range);
-   void setJoystickEnabled(bool enabled);
-
-   void setAxisSensibility(qreal sensibility);
-
-private slots:
-   void readAxes(int key, bool pressed);
-   void updateAxis();
-   void readPOVs(int key, bool pressed);
-   void readButtons(int key, bool pressed);
-   void processKeyEvent(QKeyEvent *event, bool pressed);
+  void setJoystickID(const int id);
+  void setAxisRange(const qreal range);
+  void setJoystickEnabled(const bool enabled);
+  void setAxisSensibility(const qreal sensibility);
 
 protected:
-   bool eventFilter(QObject *object, QEvent *event);
+  [[nodiscard]] bool eventFilter(QObject* object, QEvent* event) override;
+
+private slots:
+  void updateAxis();
+  void readAxes(const int key, const bool pressed);
+  void readPOVs(const int key, const bool pressed);
+  void readButtons(const int key, const bool pressed);
+  void processKeyEvent(QKeyEvent* event, const bool pressed);
 
 private:
-   qreal m_axisRange;
-   bool m_joystickEnabled;
-   QJoystickDevice m_joystick;
+  void resetAllAxes();
+  void changeAxisValue(const int axis);
 
-   qint16 m_axisStep;
+private:
+  bool m_joystickEnabled;
+  int m_axisStep;
+  qreal m_axisRange;
 
-   QVector<AxisState> m_axisStatus;
-   QVector<qint16> m_axisValue;
+  QTimer m_timer;
+  QJoystickDevice m_joystick;
 
-   QScopedPointer<QTimer> m_timerUpdateAxis;
-
-   void changeAxisValue(quint8 axis);
-   void resetAllAxes();
+  QList<int> m_axisValue;
+  QList<int> m_axisDirection;
 };
-
-#endif

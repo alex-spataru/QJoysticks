@@ -1,433 +1,314 @@
 /*
- * Copyright (c) 2015-2017 Alex Spataru <alex_spataru@outlook.com>
+ * Copyright (c) 2015-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
-#include <math.h>
+#include <QCoreApplication>
 #include <QJoysticks/VirtualJoystick.h>
+#include <QKeyEvent>
 
-VirtualJoystick::VirtualJoystick(QObject *parent)
-   : QObject(parent)
-{
-   m_axisRange = 1;
-   m_joystickEnabled = false;
-   m_joystick.blacklisted = false;
-   m_joystick.name = tr("Virtual Joystick");
+//--------------------------------------------------------------------------------------------------
+// Constants
+//--------------------------------------------------------------------------------------------------
 
-   /* Initialize POVs: -1 is centered, 0 is up */
-   m_joystick.povs.append(-1);
+static constexpr int kButtonCount    = 10;
+static constexpr int kAxisMaximum    = 32767;
+static constexpr int kAxisMinimum    = -32767;
+static constexpr int kStepMinimum    = 50;
+static constexpr int kStepMaximum    = 1000;
+static constexpr int kAxisIntervalMs = 10;
 
-   /* Initialize axes */
-   m_axisStatus = QVector<AxisState>(NUMBER_OF_AXES, AxisState::STILL);
-   m_axisValue = QVector<qint16>(NUMBER_OF_AXES, 0);
-   for (int i = 0; i < NUMBER_OF_AXES; ++i)
-   {
-      m_joystick.axes.append(0);
-   }
-
-   /* Initialize buttons */
-   for (int i = 0; i < NUMBER_OF_BUTTONS; ++i)
-      m_joystick.buttons.append(false);
-
-   m_timerUpdateAxis.reset(new QTimer());
-   connect(m_timerUpdateAxis.get(), &QTimer::timeout, this, &VirtualJoystick::updateAxis);
-
-   /* Give the axis step a value before the first key is held */
-   setAxisSensibility(0.5);
-}
+namespace {
 
 /**
- * Returns the current axis range of the joystick.
- * The axis range is an absolute value that represents the maximum value that
- * the joystick can have.
- *
- * For example, the \c QJoystick system supports an axis range of 1 (-1 to 1).
- * If you set an axis range of 0.8 to the virtual joystick, then it will report
- * values ranging from -0.8 to 0.8.
+ * @brief The two keys that move one axis: the first towards -1, the second towards 1.
+ */
+struct AxisKeys {
+  int decrease;
+  int increase;
+};
+
+}  // namespace
+
+static constexpr AxisKeys kAxisKeys[] = {
+  {Qt::Key_A, Qt::Key_D},
+  {Qt::Key_S, Qt::Key_W},
+  {Qt::Key_Q, Qt::Key_E},
+  {Qt::Key_U, Qt::Key_O},
+  {Qt::Key_J, Qt::Key_L},
+  {Qt::Key_K, Qt::Key_I},
+};
+
+static constexpr int kAxisCount = static_cast<int>(sizeof(kAxisKeys) / sizeof(kAxisKeys[0]));
+
+/**
+ * @brief The POV angle an arrow key stands for, or -1 for any other key.
+ */
+[[nodiscard]] static int arrowAngle(const int key)
+{
+  switch (key) {
+    case Qt::Key_Up:
+      return 0;
+    case Qt::Key_Right:
+      return 90;
+    case Qt::Key_Down:
+      return 180;
+    case Qt::Key_Left:
+      return 270;
+    default:
+      return -1;
+  }
+}
+
+//--------------------------------------------------------------------------------------------------
+// Constructor
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Builds the device at rest and disabled: six axes at 0, ten buttons released and one
+ *        centered POV. The axis step gets a value here, before the first key is held.
+ */
+VirtualJoystick::VirtualJoystick(QObject* parent)
+  : QObject(parent), m_joystickEnabled(false), m_axisStep(0), m_axisRange(1)
+{
+  m_joystick.name    = tr("Virtual Joystick");
+  m_joystick.povs    = QList<int>(1, -1);
+  m_joystick.axes    = QList<double>(kAxisCount, 0.0);
+  m_joystick.buttons = QList<bool>(kButtonCount, false);
+
+  m_axisValue     = QList<int>(kAxisCount, 0);
+  m_axisDirection = QList<int>(kAxisCount, 0);
+
+  connect(&m_timer, &QTimer::timeout, this, &VirtualJoystick::updateAxis);
+
+  setAxisSensibility(0.5);
+}
+
+//--------------------------------------------------------------------------------------------------
+// State
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Returns how far an axis travels, from 0 to 1: at 0.8 the axes report -0.8 to 0.8.
  */
 qreal VirtualJoystick::axisRange() const
 {
-   return m_axisRange;
+  return m_axisRange;
 }
 
 /**
- * Returns \c true if the virtual joystick is enabled.
+ * @brief Returns true while the keyboard is read as a joystick.
  */
 bool VirtualJoystick::joystickEnabled() const
 {
-   return m_joystickEnabled;
+  return m_joystickEnabled;
 }
 
 /**
- * Returns a pointer to the virtual josytick device. This can be used if you
- * need to customize the virtual joystick (e.g. add new axes or buttons).
+ * @brief Returns the device, which lives as long as this object. A caller may change its
+ *        shape (more buttons, say) before the device is registered.
  */
-QJoystickDevice *VirtualJoystick::joystick()
+QJoystickDevice* VirtualJoystick::joystick()
 {
-   return &m_joystick;
+  return &m_joystick;
+}
+
+//--------------------------------------------------------------------------------------------------
+// Configuration
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Sets the position of the device in the QJoysticks list, which reassigns it whenever
+ *        the list changes.
+ */
+void VirtualJoystick::setJoystickID(const int id)
+{
+  m_joystick.id = id;
 }
 
 /**
- * Sets the ID of the virtual joystick device. The \c QJoysticks will
- * automatically change the \a ID of the virtual joystick when it scans for
- * new joysticks.
- *
- * The virtual joystick will ALWAYS be the last joystick to be registered.
+ * @brief Changes how far an axis travels. The sign is dropped and anything above 1 is 1.
  */
-void VirtualJoystick::setJoystickID(int id)
+void VirtualJoystick::setAxisRange(const qreal range)
 {
-   m_joystick.id = id;
+  m_axisRange = qMin<qreal>(qAbs(range), 1.0);
 }
 
 /**
- * Changes the axis range that the joystick can use. For example, if you set
- * an axis range of 0.8, then axis values will be reported from -0.8 to 0.8.
- *
- * If you set an axis range of 1 (maximum), then the joystick will report axis
- * values ranging from -1 to 1.
+ * @brief Starts or stops reading the keyboard, and reports it only when that is a change. The
+ *        key events are taken from the application object, so they arrive whichever window has
+ *        the focus; with no application object there is nothing to watch and the joystick
+ *        stays silent instead of crashing.
  */
-void VirtualJoystick::setAxisRange(qreal range)
+void VirtualJoystick::setJoystickEnabled(const bool enabled)
 {
-   range = fabs(range);
+  if (m_joystickEnabled == enabled)
+    return;
 
-   if (range > 1)
-      range = 1;
+  auto* application = QCoreApplication::instance();
+  if (application && enabled)
+    application->installEventFilter(this);
 
-   m_axisRange = range;
+  if (application && !enabled)
+    application->removeEventFilter(this);
+
+  if (enabled)
+    m_timer.start(kAxisIntervalMs);
+  else
+    m_timer.stop();
+
+  m_joystickEnabled = enabled;
+  Q_EMIT enabledChanged();
 }
 
 /**
- * Enables or disables the virtual joystick device.
+ * @brief Changes how fast a held key moves an axis, from 0 (slowest) to 1 (fastest). A value
+ *        outside that range is brought to the nearest end: a library never ends the
+ *        application that uses it.
  */
-void VirtualJoystick::setJoystickEnabled(bool enabled)
+void VirtualJoystick::setAxisSensibility(const qreal sensibility)
 {
-   if (enabled)
-   {
-      // That means that the axes will be updated each 10 ms
-      m_timerUpdateAxis->start(10);
-      qApp->installEventFilter(this);
-   }
+  const qreal bounded = qBound<qreal>(0.0, sensibility, 1.0);
+  m_axisStep          = kStepMaximum - static_cast<int>((kStepMaximum - kStepMinimum) * bounded);
+}
 
-   else
-   {
-      m_timerUpdateAxis->stop();
-      // Removing the event filter since the joystick is no longer active
-      qApp->removeEventFilter(this);
-   }
+//--------------------------------------------------------------------------------------------------
+// Keyboard
+//--------------------------------------------------------------------------------------------------
 
-   m_joystickEnabled = enabled;
-   emit enabledChanged();
+/**
+ * @brief Watches every key press and release of the application. The event is never consumed:
+ *        the application still gets its keys.
+ */
+bool VirtualJoystick::eventFilter(QObject* object, QEvent* event)
+{
+  Q_UNUSED(object);
+
+  if (event->type() == QEvent::KeyPress)
+    processKeyEvent(static_cast<QKeyEvent*>(event), true);
+  else if (event->type() == QEvent::KeyRelease)
+    processKeyEvent(static_cast<QKeyEvent*>(event), false);
+
+  return false;
 }
 
 /**
- * Changes how fast a held key moves an axis, from 0 (slowest) to 1 (fastest).
- * A value outside that range is brought to the nearest end: a library never
- * ends the application that uses it.
+ * @brief Hands one key change to the POV, the axes and the buttons; each takes the keys it
+ *        knows and ignores the rest.
  */
-void VirtualJoystick::setAxisSensibility(qreal sensibility)
+void VirtualJoystick::processKeyEvent(QKeyEvent* event, const bool pressed)
 {
-   sensibility = qBound<qreal>(0.0, sensibility, 1.0);
+  if (!joystickEnabled())
+    return;
 
-   const qint16 stepMinimum = 50;
-   const qint16 stepMaximum = 1000;
-
-   m_axisStep = static_cast<qint16>((-stepMaximum + stepMinimum) * sensibility) + stepMaximum;
+  readPOVs(event->key(), pressed);
+  readAxes(event->key(), pressed);
+  readButtons(event->key(), pressed);
 }
 
 /**
- * Polls the keyboard events and if required, reports a change in the axis
- * values of the virtual joystick device.
+ * @brief Records which way a key pushes its axis. Nothing is reported here: updateAxis()
+ *        moves the axis while the key is held. Releasing either key of an axis stops it.
  */
-void VirtualJoystick::readAxes(int key, bool pressed)
+void VirtualJoystick::readAxes(const int key, const bool pressed)
 {
-
-   /* Horizontal axis on thumb 1 */
-   if (key == Qt::Key_A)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_AD] = DECREASE;
-      else
-         m_axisStatus[AXIS_AD] = STILL;
-   }
-   else if (key == Qt::Key_D)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_AD] = INCREASE;
-      else
-         m_axisStatus[AXIS_AD] = STILL;
-   }
-
-   /* Vertical axis on thumb 1 */
-   if (key == Qt::Key_S)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_SW] = DECREASE;
-      else
-         m_axisStatus[AXIS_SW] = STILL;
-   }
-   else if (key == Qt::Key_W)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_SW] = INCREASE;
-      else
-         m_axisStatus[AXIS_SW] = STILL;
-   }
-
-   /* Trigger 1 */
-   if (key == Qt::Key_Q)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_QE] = DECREASE;
-      else
-         m_axisStatus[AXIS_QE] = STILL;
-   }
-   else if (key == Qt::Key_E)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_QE] = INCREASE;
-      else
-         m_axisStatus[AXIS_QE] = STILL;
-   }
-
-   /* Trigger 2 */
-   if (key == Qt::Key_U)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_UO] = DECREASE;
-      else
-         m_axisStatus[AXIS_UO] = STILL;
-   }
-   else if (key == Qt::Key_O)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_UO] = INCREASE;
-      else
-         m_axisStatus[AXIS_UO] = STILL;
-   }
-
-   /* Horizontal axis on thumb 2 */
-   if (key == Qt::Key_J)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_JL] = DECREASE;
-      else
-         m_axisStatus[AXIS_JL] = STILL;
-   }
-   else if (key == Qt::Key_L)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_JL] = INCREASE;
-      else
-         m_axisStatus[AXIS_JL] = STILL;
-   }
-
-   /* Vertical axis on thumb 2 */
-   if (key == Qt::Key_K)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_KI] = DECREASE;
-      else
-         m_axisStatus[AXIS_KI] = STILL;
-   }
-   else if (key == Qt::Key_I)
-   {
-      if (pressed)
-         m_axisStatus[AXIS_KI] = INCREASE;
-      else
-         m_axisStatus[AXIS_KI] = STILL;
-   }
+  for (int axis = 0; axis < kAxisCount; ++axis)
+    if (key == kAxisKeys[axis].decrease)
+      m_axisDirection[axis] = pressed ? -1 : 0;
+    else if (key == kAxisKeys[axis].increase)
+      m_axisDirection[axis] = pressed ? 1 : 0;
 }
 
+/**
+ * @brief Reports the POV at the angle of a pressed arrow key and centered (-1) when an arrow
+ *        is released. Any other key leaves the POV where it is.
+ */
+void VirtualJoystick::readPOVs(const int key, const bool pressed)
+{
+  const int angle = arrowAngle(key);
+  if (angle < 0 || !joystickEnabled())
+    return;
+
+  QJoystickPOVEvent event;
+  event.pov      = 0;
+  event.angle    = pressed ? angle : -1;
+  event.joystick = joystick();
+
+  Q_EMIT povEvent(event);
+}
+
+/**
+ * @brief Reports a digit key as the button of the same number. The 0 key also returns every
+ *        axis to rest, on its press and on its release.
+ */
+void VirtualJoystick::readButtons(const int key, const bool pressed)
+{
+  if (key < Qt::Key_0 || key > Qt::Key_9)
+    return;
+
+  if (key == Qt::Key_0)
+    resetAllAxes();
+
+  if (!joystickEnabled())
+    return;
+
+  QJoystickButtonEvent event;
+  event.button   = key - Qt::Key_0;
+  event.pressed  = pressed;
+  event.joystick = joystick();
+
+  Q_EMIT buttonEvent(event);
+}
+
+//--------------------------------------------------------------------------------------------------
+// Axes
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Moves every axis whose key is held, once per timer tick.
+ */
 void VirtualJoystick::updateAxis()
 {
-   for (quint8 i = 0; i < NUMBER_OF_AXES; i++)
-   {
-      changeAxisValue(i);
-   }
+  for (int axis = 0; axis < kAxisCount; ++axis)
+    changeAxisValue(axis);
 }
 
 /**
- * Polls the keyboard events and if required, reports a change in the POV/hat
- * values of the virtual joystick device.
- *
- * The angle follows the rest of the library: 0 is up and -1 is centered. Only
- * the arrow keys move the POV, any other key leaves it where it is.
+ * @brief Moves one axis a step in the direction its key is held, stopping at the end of its
+ *        travel, and reports the new value scaled to the axis range. An axis whose keys are
+ *        up is left alone and reports nothing.
  */
-void VirtualJoystick::readPOVs(int key, bool pressed)
+void VirtualJoystick::changeAxisValue(const int axis)
 {
-   int angle = -1;
+  const int direction = m_axisDirection.at(axis);
+  if (direction == 0)
+    return;
 
-   if (key == Qt::Key_Up)
-      angle = 0;
-   else if (key == Qt::Key_Right)
-      angle = 90;
-   else if (key == Qt::Key_Left)
-      angle = 270;
-   else if (key == Qt::Key_Down)
-      angle = 180;
-   else
-      return;
+  const int moved   = m_axisValue.at(axis) + direction * m_axisStep;
+  m_axisValue[axis] = qBound(kAxisMinimum, moved, kAxisMaximum);
 
-   if (!pressed)
-      angle = -1;
+  QJoystickAxisEvent event;
+  event.axis     = axis;
+  event.value    = m_axisRange * static_cast<qreal>(m_axisValue.at(axis)) / kAxisMaximum;
+  event.joystick = joystick();
 
-   if (joystickEnabled())
-   {
-      QJoystickPOVEvent event;
-      event.pov = 0;
-      event.angle = angle;
-      event.joystick = joystick();
-
-      emit povEvent(event);
-   }
+  Q_EMIT axisEvent(event);
 }
 
 /**
- * Polls the keyboard events and if required, reports a change in the button
- * values of the virtual joystick device.
+ * @brief Returns every axis to 0 and reports each one, so a reader sees the device at rest.
  */
-void VirtualJoystick::readButtons(int key, bool pressed)
-{
-   int button = -1;
-
-   if (key == Qt::Key_0)
-   { // Special key that reset all axes
-      button = 0;
-      resetAllAxes();
-   }
-   else if (key == Qt::Key_1)
-      button = 1;
-   else if (key == Qt::Key_2)
-      button = 2;
-   else if (key == Qt::Key_3)
-      button = 3;
-   else if (key == Qt::Key_4)
-      button = 4;
-   else if (key == Qt::Key_5)
-      button = 5;
-   else if (key == Qt::Key_6)
-      button = 6;
-   else if (key == Qt::Key_7)
-      button = 7;
-   else if (key == Qt::Key_8)
-      button = 8;
-   else if (key == Qt::Key_9)
-      button = 9;
-
-   if (button != -1 && joystickEnabled())
-   {
-      QJoystickButtonEvent event;
-      event.button = button;
-      event.pressed = pressed;
-      event.joystick = joystick();
-
-      emit buttonEvent(event);
-   }
-}
-
-/**
- * Called when the event filter detects a keyboard event.
- *
- * This function prompts the joystick to update its axis, button and POV values
- * based on the keys that have been pressed or released.
- */
-void VirtualJoystick::processKeyEvent(QKeyEvent *event, bool pressed)
-{
-   if (joystickEnabled())
-   {
-      readPOVs(event->key(), pressed);
-      readAxes(event->key(), pressed);
-      readButtons(event->key(), pressed);
-   }
-}
-
-/**
- * "Listens" for keyboard presses or releases while any window or widget of the
- * application is focused.
- *
- * \note This function may or may not detect keyboard events when the
- *       application is not focused. This depends on the operating system and
- *       the window manager that is being used.
- */
-bool VirtualJoystick::eventFilter(QObject *object, QEvent *event)
-{
-   Q_UNUSED(object);
-
-   switch (event->type())
-   {
-      case QEvent::KeyPress:
-         processKeyEvent(static_cast<QKeyEvent *>(event), true);
-         break;
-      case QEvent::KeyRelease:
-         processKeyEvent(static_cast<QKeyEvent *>(event), false);
-         break;
-      default:
-         break;
-   }
-
-   return false;
-}
-
-void VirtualJoystick::changeAxisValue(quint8 axis)
-{
-   switch (m_axisStatus[axis])
-   {
-      case STILL:
-         return;
-
-      case INCREASE:
-         if (m_axisValue[axis] > AXIS_MAXIMUM_VIRTUAL_JOYSTICK - m_axisStep)
-            m_axisValue[axis] = AXIS_MAXIMUM_VIRTUAL_JOYSTICK;
-         else
-            m_axisValue[axis] += m_axisStep;
-         break;
-
-      case DECREASE:
-         if (m_axisValue[axis] < AXIS_MINIMUM_VIRTUAL_JOYSTICK + m_axisStep)
-            m_axisValue[axis] = AXIS_MINIMUM_VIRTUAL_JOYSTICK;
-         else
-            m_axisValue[axis] -= m_axisStep;
-         break;
-   }
-
-   QJoystickAxisEvent event;
-
-   event.axis = axis;
-   event.value = m_axisRange * static_cast<qreal>(m_axisValue[axis]) / AXIS_MAXIMUM_VIRTUAL_JOYSTICK;
-   event.joystick = joystick();
-
-   emit axisEvent(event);
-}
-
 void VirtualJoystick::resetAllAxes()
 {
-   for (quint8 i = 0; i < NUMBER_OF_AXES; i++)
-   {
-      m_axisValue[i] = 0;
+  for (int axis = 0; axis < kAxisCount; ++axis) {
+    m_axisValue[axis] = 0;
 
-      QJoystickAxisEvent event;
+    QJoystickAxisEvent event;
+    event.axis     = axis;
+    event.value    = 0;
+    event.joystick = joystick();
 
-      event.axis = i;
-      event.value = 0;
-      event.joystick = joystick();
-
-      emit axisEvent(event);
-   }
+    Q_EMIT axisEvent(event);
+  }
 }

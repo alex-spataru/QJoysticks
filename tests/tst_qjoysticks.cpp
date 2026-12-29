@@ -7,8 +7,14 @@
 #include <QJoysticks.h>
 
 #include <QJoysticks/ScriptedJoysticks.h>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
+
+#ifdef QJOYSTICKS_TEST_VIRTUAL_JOYSTICK
+#  include <QKeyEvent>
+#endif
 
 /**
  * @brief Drives QJoysticks through the scripted backend, so every test runs with no joystick
@@ -29,6 +35,7 @@ private slots:
   void blacklistNeutralizesAndSilences();
   void blacklistSortsLast();
   void blacklistSurvivesReattach();
+  void blacklistSurvivesLeavingSettings();
   void lookupByGuidAndInstance();
   void rumbleReachesBackend();
   void staleEventIsDropped();
@@ -37,6 +44,7 @@ private slots:
   void hatAngles();
   void axisValueClamps();
   void sdlBackendStarts();
+  void keyboardJoystickReportsKeys();
 };
 
 //--------------------------------------------------------------------------------------------------
@@ -369,7 +377,8 @@ void tst_QJoysticks::staleEventIsDropped()
 //--------------------------------------------------------------------------------------------------
 
 /**
- * @brief Blacklisting reports the device at rest once, then its events stop.
+ * @brief Blacklisting puts the device at rest, in its stored state and in one report, then
+ *        its events stop.
  */
 void tst_QJoysticks::blacklistNeutralizesAndSilences()
 {
@@ -377,12 +386,18 @@ void tst_QJoysticks::blacklistNeutralizesAndSilences()
   QJoysticks joysticks(backend);
   const int instance = backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 2, 3, 1);
   QVERIFY(backend->setAxis(instance, 0, 1.0));
+  QVERIFY(backend->setButton(instance, 1, true));
+  QVERIFY(backend->setPOV(instance, 0, 90));
 
   QSignalSpy axisSpy(&joysticks, &QJoysticks::axisChanged);
   QSignalSpy buttonSpy(&joysticks, &QJoysticks::buttonChanged);
   QSignalSpy povSpy(&joysticks, &QJoysticks::povChanged);
 
   joysticks.setBlacklisted(0, true);
+
+  QCOMPARE(joysticks.getAxis(0, 0), 0.0);
+  QCOMPARE(joysticks.getButton(0, 1), false);
+  QCOMPARE(joysticks.getPOV(0, 0), -1);
 
   QCOMPARE(axisSpy.count(), 2);
   QCOMPARE(axisSpy.at(0).at(2).toDouble(), 0.0);
@@ -443,6 +458,43 @@ void tst_QJoysticks::blacklistSurvivesReattach()
 
   const int again = backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 1, 1, 0);
   QVERIFY(again != instance);
+  QVERIFY(joysticks.isBlacklisted(0));
+}
+
+/**
+ * @brief An entry that only QSettings knew is kept when the blacklist goes back to memory.
+ *        QSettings is pointed at a temporary directory, so the user's settings are not read
+ *        or written.
+ */
+void tst_QJoysticks::blacklistSurvivesLeavingSettings()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+  QCoreApplication::setOrganizationName(QStringLiteral("QJoysticksTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("tst_qjoysticks"));
+
+  {
+    QSettings stored;
+    stored.beginGroup(QStringLiteral("Blacklisted Joysticks"));
+    stored.setValue(QStringLiteral("Pad"), true);
+  }
+
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+  const int instance = backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 1, 1, 0);
+  QVERIFY(!joysticks.isBlacklisted(0));
+
+  joysticks.setBlacklistPersistent(true);
+  QVERIFY(joysticks.blacklistPersistent());
+  QVERIFY(joysticks.isBlacklisted(0));
+
+  joysticks.setBlacklistPersistent(false);
+  QVERIFY(!joysticks.blacklistPersistent());
+  QVERIFY(backend->detach(instance));
+  (void)backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 1, 1, 0);
   QVERIFY(joysticks.isBlacklisted(0));
 }
 
@@ -560,6 +612,73 @@ void tst_QJoysticks::sdlBackendStarts()
   QVERIFY(joysticks.count() >= 0);
 #else
   QSKIP("Built without SDL");
+#endif
+}
+
+//--------------------------------------------------------------------------------------------------
+// Keyboard joystick
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief The keyboard joystick is listed last while enabled, announces being turned on and off
+ *        once each, and reports a digit key as a button, an arrow as the POV and a held key
+ *        as a moving axis. Skipped in a build without it.
+ */
+void tst_QJoysticks::keyboardJoystickReportsKeys()
+{
+#ifdef QJOYSTICKS_TEST_VIRTUAL_JOYSTICK
+  auto* backend = new ScriptedJoysticks;
+  QJoysticks joysticks(backend);
+  (void)backend->attach(QStringLiteral("Pad"), QStringLiteral("g"), 1, 1, 0);
+
+  QSignalSpy enabledSpy(&joysticks, &QJoysticks::enabledChanged);
+  QSignalSpy buttonSpy(&joysticks, &QJoysticks::buttonChanged);
+  QSignalSpy povSpy(&joysticks, &QJoysticks::povChanged);
+  QSignalSpy axisSpy(&joysticks, &QJoysticks::axisChanged);
+
+  joysticks.setVirtualJoystickEnabled(true);
+  joysticks.setVirtualJoystickEnabled(true);
+  QCOMPARE(enabledSpy.count(), 1);
+  QCOMPARE(enabledSpy.at(0).at(0).toBool(), true);
+  QCOMPARE(joysticks.count(), 2);
+  QVERIFY(!joysticks.isGamepad(1));
+  QCOMPARE(joysticks.getNumAxes(1), 6);
+  QCOMPARE(joysticks.getNumButtons(1), 10);
+  QCOMPARE(joysticks.getPOV(1, 0), -1);
+
+  QKeyEvent pressThree(QEvent::KeyPress, Qt::Key_3, Qt::NoModifier);
+  QKeyEvent pressRight(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+  QKeyEvent releaseRight(QEvent::KeyRelease, Qt::Key_Right, Qt::NoModifier);
+  QKeyEvent pressD(QEvent::KeyPress, Qt::Key_D, Qt::NoModifier);
+  QKeyEvent releaseD(QEvent::KeyRelease, Qt::Key_D, Qt::NoModifier);
+
+  QCoreApplication::sendEvent(qApp, &pressThree);
+  QCOMPARE(buttonSpy.count(), 1);
+  QCOMPARE(buttonSpy.at(0).at(0).toInt(), 1);
+  QCOMPARE(buttonSpy.at(0).at(1).toInt(), 3);
+  QVERIFY(joysticks.getButton(1, 3));
+
+  QCoreApplication::sendEvent(qApp, &pressRight);
+  QCOMPARE(joysticks.getPOV(1, 0), 90);
+  QCoreApplication::sendEvent(qApp, &releaseRight);
+  QCOMPARE(joysticks.getPOV(1, 0), -1);
+  QCOMPARE(povSpy.count(), 2);
+
+  QCoreApplication::sendEvent(qApp, &pressD);
+  QTRY_VERIFY(joysticks.getAxis(1, 0) > 0.0);
+  QCoreApplication::sendEvent(qApp, &releaseD);
+  QVERIFY(joysticks.getAxis(1, 0) <= 1.0);
+  QVERIFY(axisSpy.count() > 0);
+
+  joysticks.setVirtualJoystickEnabled(false);
+  QCOMPARE(enabledSpy.count(), 2);
+  QCOMPARE(enabledSpy.at(1).at(0).toBool(), false);
+  QCOMPARE(joysticks.count(), 1);
+
+  QCoreApplication::sendEvent(qApp, &pressThree);
+  QCOMPARE(buttonSpy.count(), 1);
+#else
+  QSKIP("Built without the keyboard joystick");
 #endif
 }
 

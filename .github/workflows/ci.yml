@@ -79,4 +79,18 @@ jobs:
             src/QJoysticks/JoystickBackend.h src/QJoysticks/JoystickBackend.cpp \
             src/QJoysticks/SDL_Joysticks.h src/QJoysticks/SDL_Joysticks.cpp \
             src/QJoysticks/ScriptedJoysticks.h src/QJoysticks/ScriptedJoysticks.cpp \
-            tests/tst_qjoysticks.cpp
+            src/QJoysticks/VirtualJoystick.h src/QJoysticks/VirtualJoystick.cpp \
+            tests/tst_qjoysticks.cpp \
+            examples/JoystickList/main.cpp
+
+  licensing:
+    name: Licensing (REUSE)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check that every file states its copyright and license
+        run: |
+          pipx install reuse==6.2.0
+          reuse lint

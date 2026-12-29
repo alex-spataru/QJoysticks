@@ -97,7 +97,7 @@ jobs:
           cat diagnostics/needed.txt
           while IFS= read -r lib; do
             case "${lib}" in
-              libQt6Core.so.6|libQt6Gui.so.6|libQt6Widgets.so.6)
+              libQt6Core.so.6|libQt6Gui.so.6)
                 ;;
               libstdc++.so.6|libgcc_s.so.1|libc.so.6|libm.so.6|libpthread.so.0|libdl.so.2|librt.so.1|ld-linux-*)
                 ;;
