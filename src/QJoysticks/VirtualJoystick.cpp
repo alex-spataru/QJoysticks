@@ -31,8 +31,8 @@ VirtualJoystick::VirtualJoystick(QObject *parent)
    m_joystick.blacklisted = false;
    m_joystick.name = tr("Virtual Joystick");
 
-   /* Initialize POVs */
-   m_joystick.povs.append(0);
+   /* Initialize POVs: -1 is centered, 0 is up */
+   m_joystick.povs.append(-1);
 
    /* Initialize axes */
    m_axisStatus = QVector<AxisState>(NUMBER_OF_AXES, AxisState::STILL);
@@ -48,6 +48,9 @@ VirtualJoystick::VirtualJoystick(QObject *parent)
 
    m_timerUpdateAxis.reset(new QTimer());
    connect(m_timerUpdateAxis.get(), &QTimer::timeout, this, &VirtualJoystick::updateAxis);
+
+   /* Give the axis step a value before the first key is held */
+   setAxisSensibility(0.5);
 }
 
 /**
@@ -133,12 +136,14 @@ void VirtualJoystick::setJoystickEnabled(bool enabled)
    emit enabledChanged();
 }
 
+/**
+ * Changes how fast a held key moves an axis, from 0 (slowest) to 1 (fastest).
+ * A value outside that range is brought to the nearest end: a library never
+ * ends the application that uses it.
+ */
 void VirtualJoystick::setAxisSensibility(qreal sensibility)
 {
-   if (sensibility > 1 || sensibility < 0)
-   {
-      qFatal("Fatal: VirtualJoystick Axis sensibility must be a value between 0 and 1");
-   }
+   sensibility = qBound<qreal>(0.0, sensibility, 1.0);
 
    const qint16 stepMinimum = 50;
    const qint16 stepMaximum = 1000;
@@ -261,22 +266,27 @@ void VirtualJoystick::updateAxis()
 /**
  * Polls the keyboard events and if required, reports a change in the POV/hat
  * values of the virtual joystick device.
+ *
+ * The angle follows the rest of the library: 0 is up and -1 is centered. Only
+ * the arrow keys move the POV, any other key leaves it where it is.
  */
 void VirtualJoystick::readPOVs(int key, bool pressed)
 {
-   int angle = 0;
+   int angle = -1;
 
    if (key == Qt::Key_Up)
-      angle = 360;
+      angle = 0;
    else if (key == Qt::Key_Right)
       angle = 90;
    else if (key == Qt::Key_Left)
       angle = 270;
    else if (key == Qt::Key_Down)
       angle = 180;
+   else
+      return;
 
    if (!pressed)
-      angle = 0;
+      angle = -1;
 
    if (joystickEnabled())
    {
