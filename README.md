@@ -1,51 +1,192 @@
 # QJoysticks
 
-QJoysticks reads joysticks and gamepads for a Qt 6 application and reports them as axes, buttons and POVs, to C++ and to QML. Real devices are read through SDL3, which CMake downloads and embeds statically: there is nothing to install and no SDL binary to ship next to your application.
+Plug in a gamepad, get a Qt signal. That is the whole idea.
+
+QJoysticks is a small Qt 6 library that reads joysticks and gamepads and hands them to you as axes, buttons and POVs, in C++ and in QML.
 
 ![The example application showing a gamepad](/examples/JoystickList/screenshot.png)
 
+## Hello, joystick
+
+Two files make a complete program. You need CMake 3.22, Qt 6.2 and a C++17 compiler, or newer.
+
+`main.cpp`:
+
 ```c++
+#include <QCoreApplication>
+#include <QDebug>
 #include <QJoysticks.h>
 
-QJoysticks joysticks;
+int main(int argc, char* argv[])
+{
+  QCoreApplication app(argc, argv);
+  QJoysticks joysticks;
 
-QObject::connect(&joysticks, &QJoysticks::axisChanged,
-                 [](int js, int axis, qreal value) {
-  qDebug() << "joystick" << js << "axis" << axis << "is at" << value;
-});
+  QObject::connect(&joysticks, &QJoysticks::axisChanged,
+                   [](int js, int axis, qreal value) {
+    qDebug() << "joystick" << js << "axis" << axis << "is at" << value;
+  });
+
+  return app.exec();
+}
 ```
 
-That is a complete reader. The object polls the attached devices from a timer on the thread that owns it, so there is no loop to write and nothing to lock.
+`CMakeLists.txt`:
 
-## Adding it to a project
+```cmake
+cmake_minimum_required(VERSION 3.22)
+project(HelloJoystick)
 
-QJoysticks builds with CMake 3.22 or later and Qt 6.2 or later, as C++17.
+set(CMAKE_CXX_STANDARD 17)
+find_package(Qt6 REQUIRED COMPONENTS Core)
+
+include(FetchContent)
+FetchContent_Declare(QJoysticks
+  GIT_REPOSITORY https://github.com/alex-spataru/QJoysticks.git
+  GIT_TAG v2.0.1
+)
+FetchContent_MakeAvailable(QJoysticks)
+
+add_executable(HelloJoystick main.cpp)
+target_link_libraries(HelloJoystick PRIVATE Qt6::Core QJoysticks)
+```
+
+Build and run it:
+
+```
+cmake -S . -B build
+cmake --build build
+./build/HelloJoystick
+```
+
+Wiggle a stick and watch the numbers scroll. There is no loop to write, no thread to start and nothing to lock: the object polls the devices from a timer on the thread that owns it. That timer is why the program needs `app.exec()`: no event loop, no input.
+
+CMake fetched QJoysticks, and QJoysticks fetched SDL3, which does the actual talking to hardware and is baked into the library. You installed nothing and you ship no extra binary next to your application.
+
+On Linux, install the headers our CI builds with first:
+
+```
+sudo apt install libudev-dev libdbus-1-dev
+```
+
+## Other ways to get it
+
+**As a folder in your repository.** Add it as a git submodule, then point CMake at it:
+
+```
+git submodule add https://github.com/alex-spataru/QJoysticks.git 3rd-party/QJoysticks
+```
 
 ```cmake
 add_subdirectory(3rd-party/QJoysticks)
 target_link_libraries(MyApp PRIVATE QJoysticks)
 ```
 
-Built this way it is a static library with no keyboard joystick and no tests. Built on its own it is a shared library with both. The options, and the default each kind of build gets:
+**As a prebuilt library.** Each [release](https://github.com/alex-spataru/QJoysticks/releases) has one zip with shared libraries for Linux (x86_64 and aarch64) and Windows (x64, MSVC). There is no macOS build in it: on a Mac, use one of the two ways above.
 
-| Option | Standalone | As a subproject | Meaning |
-|--------|-----------|-----------------|---------|
-| `QJOYSTICKS_BUILD_SHARED` | ON | OFF | Shared library instead of static |
-| `QJOYSTICKS_SDL` | ON | ON | Build the SDL3 backend, which reads real devices |
-| `QJOYSTICKS_FETCH_SDL` | ON | ON | Download SDL3 and embed it. OFF uses an installed SDL3 |
-| `QJOYSTICKS_VIRTUAL_JOYSTICK` | ON | OFF | Keyboard joystick (needs Qt Gui) |
-| `QJOYSTICKS_BUILD_TESTS` | ON | OFF | Build the unit tests |
-| `QJOYSTICKS_BUILD_EXAMPLES` | OFF | OFF | Build the example application |
+<details>
+<summary>Using the prebuilt library from CMake</summary>
 
-If your project already defines an `SDL3::SDL3` target, QJoysticks uses it and downloads nothing. The embedded SDL3 is built with joystick input only: no audio, video, GPU or renderer.
+The zip unpacks to a `lib` folder:
 
-Prebuilt shared libraries for Linux (x86_64 and aarch64) and Windows (x64) are attached to each [release](https://github.com/alex-spataru/QJoysticks/releases).
+```
+lib/include/                         the headers
+lib/linux_x86/libQJoysticks.so
+lib/linux_aarch/libQJoysticks.so
+lib/win64/QJoysticks.dll and QJoysticks.lib
+```
 
-## Gamepads and other joysticks
+It has no CMake package file, so describe the library to CMake yourself. For Linux x86_64, with the zip unpacked into `3rd-party/qjoysticks`:
 
-The library reports a device in one of two ways, and `isGamepad()` says which.
+```cmake
+set(QJ_SDK ${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/qjoysticks/lib)
 
-**A gamepad** is a device SDL3 recognizes as one: an Xbox, PlayStation or Switch controller and most pads built like them. Its inputs are numbered by what they are, so the numbers are the same on Windows, macOS and Linux, whichever driver is underneath.
+add_library(QJoysticks SHARED IMPORTED)
+set_target_properties(QJoysticks PROPERTIES
+  IMPORTED_LOCATION ${QJ_SDK}/linux_x86/libQJoysticks.so
+  INTERFACE_INCLUDE_DIRECTORIES ${QJ_SDK}/include
+)
+
+target_link_libraries(MyApp PRIVATE Qt6::Core Qt6::Gui QJoysticks)
+```
+
+On Windows, set `IMPORTED_LOCATION` to `win64/QJoysticks.dll` and add `IMPORTED_IMPLIB` pointing at `win64/QJoysticks.lib`.
+
+Ship the `.so` or the `.dll` next to your application. The prebuilt library includes the keyboard joystick, so your application needs Qt Gui as well as Qt Core. `BUILD-MANIFEST.txt` in each folder names the Qt version it was built against.
+
+</details>
+
+## No joystick on your desk?
+
+The keyboard can play the part. Clone this repository, build the example and run it:
+
+```
+cmake -S . -B build -DQJOYSTICKS_BUILD_EXAMPLES=ON
+cmake --build build
+./build/examples/JoystickList/JoystickList
+```
+
+The example needs Qt Quick and Qt Widgets on top of Qt Core. With Visual Studio the program lands in a `Debug` or `Release` folder below that path.
+
+[examples/JoystickList](/examples/JoystickList) is one QML file that draws the selected joystick the way the library sees it: its name and kind, a tile for each button, the triggers, and a plot for each stick. Click the window, then press keys:
+
+| Keys | Input |
+|------|-------|
+| W, A, S, D | Left stick |
+| I, J, K, L | Right stick |
+| Q, E | Left trigger |
+| U, O | Right trigger |
+| Arrow keys | POV |
+| 1 to 9 | Buttons 1 to 9 |
+| 0 | Button 0, and returns every axis to rest |
+
+In your own application the keyboard joystick is one call away:
+
+```c++
+joysticks.setVirtualJoystickEnabled(true);
+```
+
+<details>
+<summary>The fine print on the keyboard joystick</summary>
+
+- It needs the `QJOYSTICKS_VIRTUAL_JOYSTICK` build option, which is off when QJoysticks is a subproject. Without it, the three `setVirtualJoystick...` functions do nothing.
+- It is always the last joystick in the list, and it reports as an ordinary joystick, not as a gamepad.
+- The keys are fixed.
+- `setVirtualJoystickRange()` limits how far an axis travels (1 is full travel).
+- `setVirtualJoystickAxisSensibility()` sets how fine the steps are, from 0 (coarsest, the axis gets there fastest) to 1 (finest and slowest).
+- `enabledChanged(bool)` reports it being turned on or off.
+
+</details>
+
+## Three signals
+
+Everything a joystick does arrives as one of these:
+
+```c++
+void axisChanged(int js, int axis, qreal value);       // -1 to 1, 0 at rest
+void buttonChanged(int js, int button, bool pressed);
+void povChanged(int js, int pov, int angle);           // degrees, 0 is up, -1 is centered
+```
+
+`js` is the joystick's ID: its position in the device list, starting at 0.
+
+Prefer asking to listening? `getAxis(js, axis)`, `getButton(js, button)` and `getPOV(js, pov)` read the current state, and `getNumAxes(js)`, `getNumButtons(js)` and `getNumPOVs(js)` count what is there.
+
+Ask for an axis the device does not have and you get 0. A missing button is `false`, a missing POV is -1. Nothing asserts and nothing throws.
+
+<details>
+<summary>More on reading input</summary>
+
+- Devices are polled every 10 ms. `setPollInterval()` changes that.
+- `axisEvent`, `buttonEvent` and `POVEvent` carry the same changes as structs with a pointer to the device, for C++ only. The structs are in [JoysticksCommon.h](/src/QJoysticks/JoysticksCommon.h).
+- `getVendor(js)` and `getProduct(js)` give the USB ids, 0 when the device does not say.
+- If SDL3 cannot start, `available()` returns `false` and the device list stays empty. The library never ends your application.
+
+</details>
+
+## Gamepads are the same everywhere
+
+An Xbox, PlayStation or Switch controller, and most pads built like them, is a **gamepad**. Its inputs are numbered by what they are, so the left stick is axes 0 and 1 on Windows, macOS and Linux alike.
 
 | Axis | Input | Range |
 |------|-------|-------|
@@ -54,66 +195,50 @@ The library reports a device in one of two ways, and `isGamepad()` says which.
 | 4 | Left trigger | 0 to 1 |
 | 5 | Right trigger | 0 to 1 |
 
-A gamepad always reports 26 buttons, numbered as SDL3 numbers them: the four face buttons, Back, Guide, Start, the two stick clicks, the two shoulders, then the D-pad as four buttons, then the extras (paddles, touchpad). It reports no POV, because the D-pad is those four buttons. Few pads have all 26, so ask before drawing one:
+Buttons follow SDL3's order: the four face buttons, Back, Guide, Start, the two stick clicks, the two shoulders, the D-pad as four buttons, then the extras (paddles, touchpad). That makes 26, always, and no POV: the D-pad is those four buttons.
+
+Few pads have all 26, so ask before you draw one:
 
 | Function | Answers |
 |----------|---------|
+| `isGamepad(js)` | Whether this device is a gamepad at all |
 | `hasButton(js, button)` | Whether this pad has that button |
 | `getButtonLabel(js, button)` | What is printed on a face button (`A`, `Cross`), empty for the rest |
 | `getType(js)` | The kind of pad: `xboxone`, `ps5`, `switchpro`, `standard` |
 | `QJoysticks::gamepadButtonName(button)` | A name to save in a file: `a`, `dpup`, `leftshoulder` |
 | `QJoysticks::gamepadAxisName(axis)` | The same for an axis: `leftx`, `righttrigger` |
 
-Save the name, not the number, when a binding has to survive in a file: the names are SDL's own and will not move.
+Saving key bindings? Save the name, not the number. The names are SDL's own and will not move.
 
-**Any other joystick** (a flight stick, a throttle, a wheel) reports the axes, buttons and POVs of its driver, unaltered. Nothing is renamed and nothing is dropped, however many axes it has. Those numbers belong to that device on that operating system: button 3 on Windows may be button 5 on Linux.
+### Flight sticks, wheels and other joysticks
 
-`getVendor()` and `getProduct()` give the USB ids of either kind, 0 when the device does not say.
+A flight stick, a throttle or a wheel reports exactly what its driver reports. Nothing is renamed and nothing is dropped, however many axes it has. The price is that the numbers belong to that device on that operating system: button 3 on Windows may be button 5 on Linux.
 
-A pad SDL3 does not know yet reports as an ordinary joystick. To teach SDL3 about it, set the `SDL_GAMECONTROLLERCONFIG` environment variable to a mapping line in SDL's format before the application starts.
+A pad SDL3 has never heard of shows up this way too. To introduce them, set the `SDL_GAMECONTROLLERCONFIG` environment variable to a mapping line in SDL's format before the application starts.
 
-## Reading input
+## Joysticks come and go
 
-Every change arrives as a signal that names the joystick by its ID:
-
-```c++
-void axisChanged(int js, int axis, qreal value);       // -1 to 1, 0 at rest
-void buttonChanged(int js, int button, bool pressed);
-void povChanged(int js, int pov, int angle);           // degrees, 0 is up, -1 is centered
-```
-
-`axisEvent`, `buttonEvent` and `POVEvent` carry the same changes as structs with a pointer to the device, for C++ only. The structs are in [JoysticksCommon.h](/src/QJoysticks/JoysticksCommon.h).
-
-To read the current state, ask: `getAxis(js, axis)`, `getButton(js, button)` and `getPOV(js, pov)`, with `getNumAxes(js)`, `getNumButtons(js)` and `getNumPOVs(js)` for the counts. A number the device does not have reads as 0, `false` or -1. Nothing asserts and nothing throws.
-
-Devices are polled every 10 ms. `setPollInterval()` changes that.
-
-### Joystick IDs
-
-An ID is a position in the device list, starting at 0, in the order the joysticks were attached. It matches `deviceNames()` and `inputDevices()`.
-
-IDs move when a joystick is attached or removed. To follow one device, use something that does not:
+IDs are list positions, so they shift when somebody plugs in or pulls out a device. To follow one particular joystick, hold on to something that stays put:
 
 | Identifier | From | Stays the same |
 |------------|------|----------------|
 | Instance ID | `getInstanceId(js)` | While the device is attached |
 | GUID | `getGuid(js)` | Every time that model is plugged in |
 
-`joystickAdded` and `joystickRemoved` report both, and `indexOfInstance()` and `indexOfGuid()` turn either back into an ID. `countChanged` fires after every change to the list.
+`joystickAdded` and `joystickRemoved` report both, and `indexOfInstance()` and `indexOfGuid()` turn either back into an ID. `countChanged` fires after every change to the list, which matches `deviceNames()` and `inputDevices()`.
 
-### Rumble and disabled joysticks
+## Rumble and disabling a joystick
 
-`rumble(js, strength, milliseconds)` shakes a joystick that can, at a strength from 0 to 1, and does nothing for one that cannot.
+```c++
+joysticks.rumble(js, 0.8, 250);        // strength 0 to 1, milliseconds
+joysticks.setBlacklisted(js, true);    // stays in the list, reports no input
+```
 
-`setBlacklisted(js, true)` disables a joystick: it stays in the list and reports no input. The list of disabled joysticks is kept in memory. Call `setBlacklistPersistent(true)` to keep it in `QSettings` under your application's name.
-
-### When input cannot start
-
-If SDL3 cannot start, `available()` returns `false` and the device list stays empty. The library never ends your application.
+`rumble()` does nothing on a joystick that cannot shake. The list of disabled joysticks lives in memory. Call `setBlacklistPersistent(true)` to keep it in `QSettings` under your application's name.
 
 ## QML
 
-Register the object as a context property and call the same functions:
+Register the object and call the same functions:
 
 ```c++
 QJoysticks joysticks;
@@ -134,42 +259,11 @@ ComboBox {
 }
 ```
 
-`count`, `deviceNames` and `available` are properties. The getters above are callable from QML, and so is `rumble()`. The two static name functions are C++ only.
+`count`, `deviceNames` and `available` are properties. The getters and `rumble()` are callable from QML. The two static name functions are C++ only.
 
-## The example
+## Test without hardware
 
-[examples/JoystickList](/examples/JoystickList) is one QML file that shows the selected joystick the way the library sees it: its name, kind and USB ids, a tile for each button the pad has under the name printed on it, the two triggers, and a plot for each stick. A joystick that is not a gamepad gets a numbered tile for every axis, button and POV. Build it with:
-
-```
-cmake -S . -B build -DQJOYSTICKS_BUILD_EXAMPLES=ON
-cmake --build build
-```
-
-It turns the keyboard joystick on, so there is something to look at with no device attached.
-
-## The keyboard joystick
-
-With `QJOYSTICKS_VIRTUAL_JOYSTICK` on, the keyboard can stand in for a joystick. It is always the last one in the list.
-
-```c++
-joysticks.setVirtualJoystickEnabled(true);
-```
-
-| Keys | Input |
-|------|-------|
-| W, A, S, D | Left stick |
-| I, J, K, L | Right stick |
-| Q, E | Left trigger |
-| U, O | Right trigger |
-| Arrow keys | POV |
-| 1 to 9 | Buttons 1 to 9 |
-| 0 | Button 0, and returns every axis to rest |
-
-The keys are fixed. `enabledChanged(bool)` reports the keyboard joystick being turned on or off. `setVirtualJoystickRange()` limits how far an axis travels (1 is full travel) and `setVirtualJoystickAxisSensibility()` sets how fine its steps are, from 0 (coarsest, the axis gets there fastest) to 1 (finest and slowest). The POV reads like any other: 0 is up and -1 is centered. It reports as an ordinary joystick, not as a gamepad. Without the option, the three functions do nothing.
-
-## Testing without a joystick
-
-Hand a `ScriptedJoysticks` backend to the constructor and drive it from your test. It needs no device, no display and no SDL.
+Your CI machine has no gamepad, and it does not need one. Hand a `ScriptedJoysticks` backend to the constructor and play the joystick from code. No device, no display, no SDL.
 
 ```c++
 #include <QJoysticks.h>
@@ -188,7 +282,7 @@ const int pad = backend->attachGamepad("Test pad", "0300beef", "xboxone");
 
 `attach()` takes the number of axes, buttons and POVs. `attachGamepad()` adds a device in the gamepad layout. Both return the instance ID the other calls take.
 
-The library's own tests need no device either. One suite uses the scripted backend as above; a second, built with the SDL backend, plugs SDL's virtual joysticks into the real one. Both run under `ctest`:
+The library tests itself the same way. One suite uses the scripted backend, a second plugs SDL's virtual joysticks into the real SDL backend, and both run under `ctest`:
 
 ```
 cmake -S . -B build
@@ -196,7 +290,25 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+## Build options
+
+The defaults depend on how you build. On its own, QJoysticks is a shared library with the keyboard joystick and the tests. Inside your project, it is a lean static library.
+
+| Option | Standalone | As a subproject | Meaning |
+|--------|-----------|-----------------|---------|
+| `QJOYSTICKS_BUILD_SHARED` | ON | OFF | Shared library instead of static |
+| `QJOYSTICKS_SDL` | ON | ON | Build the SDL3 backend, which reads real devices |
+| `QJOYSTICKS_FETCH_SDL` | ON | ON | Download SDL3 and embed it. OFF uses an installed SDL3 |
+| `QJOYSTICKS_VIRTUAL_JOYSTICK` | ON | OFF | Keyboard joystick (needs Qt Gui) |
+| `QJOYSTICKS_BUILD_TESTS` | ON | OFF | Build the unit tests |
+| `QJOYSTICKS_BUILD_EXAMPLES` | OFF | OFF | Build the example application |
+
+Already using SDL3? If your project defines an `SDL3::SDL3` target, QJoysticks uses it and downloads nothing. The embedded SDL3 is built with joystick input only: no audio, video, GPU or renderer.
+
 ## Upgrading from 1.x
+
+<details>
+<summary>What changed in 2.0</summary>
 
 - The build is CMake only. The qmake project files and the bundled SDL2 binaries are gone.
 - SDL2 is replaced by SDL3. Your code does not include SDL, so nothing changes there.
@@ -208,8 +320,10 @@ ctest --test-dir build --output-on-failure
 - A gamepad reports in the gamepad layout described above, with its D-pad as four buttons and no POV. Check any gamepad button or axis number you saved under 1.x.
 - The keyboard joystick's POV reads 0 for up and -1 when centered, like every other POV. In 1.x it read 360 for up and 0 when centered, and any key that was not an arrow centered it.
 
+</details>
+
 ## License
 
-QJoysticks is released under the MIT license. See [LICENSE](LICENSE.md).
+MIT. See [LICENSE](LICENSE.md).
 
 The repository follows the [REUSE](https://reuse.software) specification: every source file names its copyright holder and license in its header, [REUSE.toml](REUSE.toml) covers the files that cannot, and the license text is in [LICENSES](LICENSES). SDL3 is fetched at build time and stays under its own zlib license.
